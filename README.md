@@ -1,6 +1,6 @@
 # LUCID — Lucas Utility for Checking Imaging Data
 
-**Current version: 0.3.2** · Python 3.10+
+**Current version: 0.3.3** · Python 3.10+
 
 LUCID validates local PET-MR exam folders, dated subject folders containing
 multiple exams, and individual series/acquisitions. It supports the legacy
@@ -11,6 +11,19 @@ reports must be written outside the input folders.
 Its rules include lab-specific GE PET-MR completeness and reconstruction
 policies. Review the [implemented checks](#implemented-checks) before applying
 them to another acquisition protocol.
+
+## Changes in 0.3.3
+
+- Accept `VPFXS` as the equivalent of `VPFX-S` when checking manual i3/static
+  PET reconstruction methods. The recorded value remains intact in evidence.
+  SCAN dynamic reconstructions continue to require `VPHD`.
+- Exempt the confirmed LO text-length warning for `SoftwareVersions (0018,1020)`
+  during its normal metadata conversion. The complete original software-version
+  value is retained. Length warnings in other fields and other parser warnings
+  remain reportable. This exception does not rewrite source DICOMs.
+
+Spatial-count reviews, unsupported localizer assessments, pixel checks, and
+other validation policies retain their existing behavior.
 
 ## Install
 

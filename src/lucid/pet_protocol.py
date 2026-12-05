@@ -254,9 +254,14 @@ def check_pet_protocol(records, path):
             check(name, f'Nonblank {key} {tag} in RadiopharmaceuticalInformationSequence (0054,0016).',
                   ('RadiopharmaceuticalInformationSequence',),
                   lambda r, k=key: injection_present(r, k))
-        check('reconstruction_method', profile['method'], ('ReconstructionMethod',),
-              lambda r: None if _text(r.get('ReconstructionMethod')) not in {'VPFX', 'VPFX-S', 'VPHD', 'VPHD-S'}
-              else _text(r['ReconstructionMethod']) == profile['method'])
+
+        def reconstruction_method(record):
+            method = _text(record.get('ReconstructionMethod'))
+            if method == 'VPFXS':
+                method = 'VPFX-S'
+            return None if method not in {'VPFX', 'VPFX-S', 'VPHD', 'VPHD-S'} else method == profile['method']
+
+        check('reconstruction_method', profile['method'], ('ReconstructionMethod',), reconstruction_method)
         check('matrix', [profile['matrix']] * 2, ('Rows', 'Columns'),
               lambda r: _combine([_integer_same(r.get(key), profile['matrix']) for key in ('Rows', 'Columns')]))
 

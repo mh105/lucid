@@ -11,6 +11,22 @@ _SCALAR_VRS = frozenset({'CS', 'DA', 'DS', 'DT', 'IS', 'LO', 'SH', 'TM', 'UI',
                          'FL', 'FD', 'SV', 'UV'})
 _UNIQUE_FIELDS = frozenset({'SOPInstanceUID', 'InstanceNumber', 'ImageIndex'})
 _MISSING = object()
+_SOFTWARE_VERSIONS = 0x00181020
+
+
+def metadata_value(ds, tag):
+    """Allow overlong SoftwareVersions text without hiding other parser warnings."""
+    if (tag != _SOFTWARE_VERSIONS or ds._dict[tag].VR not in ('LO', 'UN', None)
+            or config.settings.reading_validation_mode != config.WARN
+            or config.data_element_callback is not None
+            or hooks.raw_element_value is not raw_element_value
+            or hooks.raw_element_vr is not raw_element_vr or hooks.raw_element_kwargs):
+        return ds[tag].value
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore',
+            message=r'^The value length \(\d+\) exceeds the maximum length of 64 allowed for VR LO\.$',
+            category=UserWarning, module=r'^pydicom\.valuerep$')
+        return ds[tag].value
 
 
 @contextmanager
@@ -69,7 +85,8 @@ class MetadataCache:
     def fields(self, ds, field_tags, json_value):
         _, context, _, implicit, little = self._state(ds)
         if context is None:
-            return {field: json_value(ds[tag].value) for field, tag in field_tags if tag in ds._dict}
+            return {field: json_value(metadata_value(ds, tag) if tag == _SOFTWARE_VERSIONS else ds[tag].value)
+                    for field, tag in field_tags if tag in ds._dict}
         public = context[0]
         result = {}
         with _conversion_warnings() as notices:
@@ -78,7 +95,7 @@ class MetadataCache:
                 if raw is None:
                     continue
                 if field in _UNIQUE_FIELDS or not self._eligible(raw, implicit, little):
-                    result[field] = json_value(ds[tag].value)
+                    result[field] = json_value(metadata_value(ds, tag) if tag == _SOFTWARE_VERSIONS else ds[tag].value)
                     continue
                 table = public.get(tag)
                 if table is None:
@@ -87,7 +104,7 @@ class MetadataCache:
                 value = table.get(key, _MISSING)
                 if value is _MISSING:
                     before = len(notices)
-                    value = json_value(ds[tag].value)
+                    value = json_value(metadata_value(ds, tag) if tag == _SOFTWARE_VERSIONS else ds[tag].value)
                     if len(notices) == before and len(table) < 256 and self._entries < 8192:
                         table[key] = value
                         self._entries += 1

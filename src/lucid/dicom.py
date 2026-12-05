@@ -22,6 +22,7 @@ from pydicom.valuerep import EXPLICIT_VR_LENGTH_32, STANDARD_VR
 
 from .models import finding
 from .fast_reader import read_dicom
+from .metadata_cache import metadata_value
 
 
 FIELDS = (
@@ -385,7 +386,7 @@ def inspect_dicom(path, display_path=None, *, metadata_cache=None):
                                                 tag=str(tag), declared_bytes=element.length,
                                                 available_bytes=max(0, before.st_size - element.value_tell)))
             if metadata_cache is None:
-                record.update({field: _json_value(ds[tag].value)
+                record.update({field: _json_value(metadata_value(ds, tag) if tag == 0x00181020 else ds[tag].value)
                                for field, tag in FIELD_TAGS if tag in ds._dict})
             else:
                 record.update(metadata_cache.fields(ds, FIELD_TAGS, _json_value))

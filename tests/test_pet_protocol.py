@@ -381,6 +381,82 @@ def test_scan_approved_method_is_vphd_and_vpfx_is_a_mismatch():
     assert checks['reconstruction_method']['status'] == 'failed'
 
 
+@pytest.mark.parametrize('family', ['i3_dynamic', 'static', 'scan_dynamic'])
+@pytest.mark.parametrize('one_image', [True, False])
+@pytest.mark.parametrize('method', ['VPFXS', ' vpfxs '])
+def test_confirmed_vpfxs_alias_keeps_original_evidence_and_profile_requirements(family, one_image, method):
+    records = static_records() if family == 'static' else protocol_records(family, frames=1)
+    targets = records[-1:] if one_image else records
+    for record in targets:
+        record['ReconstructionMethod'] = method
+    findings, assessment, checks = assess(records)
+    check = checks['reconstruction_method']
+    scan = family == 'scan_dynamic'
+    assert assessment['status'] == ('failed' if scan else 'passed')
+    assert [(item.code, item.severity) for item in findings] == (
+        [('pet_reconstruction_protocol_mismatch', 'error')] if scan else [])
+    assert check['expected'] == ('VPHD' if scan else 'VPFX-S')
+    assert check['matching_images'] == (len(records) - len(targets) if scan else len(records))
+    assert check['mismatching_images'] == (len(targets) if scan else 0)
+    assert check['unassessed_images'] == 0
+    evidence = check['evidence']['ReconstructionMethod']
+    expected_values = {method: len(targets)}
+    if one_image:
+        expected_values['VPHD' if scan else 'VPFX-S'] = len(records) - 1
+    assert {item['value']: item['images'] for item in evidence['values']} == expected_values
+    assert evidence['distinct_values'] == len(expected_values)
+    assert evidence['missing_images'] == 0
+    assert all(record['ReconstructionMethod'] == method for record in targets)
+
+
+@pytest.mark.parametrize('family', ['i3_dynamic', 'static', 'scan_dynamic'])
+@pytest.mark.parametrize('method', ['VPFX_S', 'VPFX S', 'VPFXSS'])
+def test_near_method_spellings_remain_unassessed(family, method):
+    records = static_records() if family == 'static' else protocol_records(family, frames=1)
+    records[-1]['ReconstructionMethod'] = method
+    findings, assessment, checks = assess(records)
+    assert assessment['status'] == 'not_assessed'
+    assert [(item.code, item.severity) for item in findings] == [
+        ('pet_reconstruction_protocol_unavailable', 'not_assessed')]
+    check = checks['reconstruction_method']
+    assert check['matching_images'] == len(records) - 1
+    assert check['mismatching_images'] == 0
+    assert check['unassessed_images'] == 1
+
+
+@pytest.mark.parametrize('family', ['i3_dynamic', 'static', 'scan_dynamic'])
+def test_vpfx_without_sharpir_remains_a_method_mismatch(family):
+    records = static_records() if family == 'static' else protocol_records(family, frames=1)
+    records[-1]['ReconstructionMethod'] = 'VPFX'
+    findings, assessment, checks = assess(records)
+    assert assessment['status'] == 'failed'
+    assert [(item.code, item.severity) for item in findings] == [
+        ('pet_reconstruction_protocol_mismatch', 'error')]
+    assert checks['reconstruction_method']['mismatching_images'] == 1
+    assert checks['reconstruction_method']['unassessed_images'] == 0
+
+
+@pytest.mark.parametrize('family', ['i3_dynamic', 'static'])
+def test_vpfxs_alias_keeps_missing_injection_fields_and_other_protocol_findings(family):
+    records = static_records() if family == 'static' else protocol_records(family, frames=1)
+    for record in records:
+        record['ReconstructionMethod'] = 'VPFXS'
+    injection = records[-1]['RadiopharmaceuticalInformationSequence'][0]
+    del injection['RadiopharmaceuticalStartTime']
+    del injection['RadiopharmaceuticalStartDateTime']
+    records[-1]['GE_pet_subsets'] = 16
+    records[-2]['GE_pet_z_filter'] = None
+    findings, assessment, checks = assess(records)
+    assert assessment['status'] == 'failed'
+    assert [(item.code, item.severity) for item in findings] == [
+        ('pet_reconstruction_protocol_mismatch', 'error'),
+        ('pet_reconstruction_protocol_unavailable', 'not_assessed')]
+    assert {item['id'] for item in findings[0].details['checks']} == {
+        'injection_start_time_present', 'injection_start_datetime_present', 'subsets'}
+    assert [item['id'] for item in findings[1].details['checks']] == ['z_filter']
+    assert checks['reconstruction_method']['status'] == 'passed'
+
+
 @pytest.mark.parametrize('family,expected', [('scan_dynamic', 'VPHD'), ('i3_dynamic', 'VPFX-S')])
 @pytest.mark.parametrize('one_image', [True, False])
 def test_vphd_s_is_a_known_protocol_error(family, expected, one_image):
