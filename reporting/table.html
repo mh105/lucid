@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LUCID · PET-MR findings by dated-subject folder</title>
+<style>
+:root{color-scheme:light;--ink:#182b41;--muted:#5c6f82;--line:#dce4eb;--blue:#176584;--pale:#edf5f8;--surface:#fff}
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1900px;margin:auto;padding:30px 28px 42px}.eyebrow{font-size:12px;font-weight:750;letter-spacing:.12em;color:var(--blue);text-transform:uppercase}
+h1{font-size:30px;line-height:1.2;margin:5px 0 8px;letter-spacing:-.025em}p{margin:7px 0}.subhead,.fine{color:var(--muted)}.fine{font-size:12px}
+.stats{display:flex;flex-wrap:wrap;gap:12px;margin:21px 0 18px}.stat{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 18px;min-width:165px;flex:1}.stat strong{font-size:25px;display:block;line-height:1.25}.stat span{color:var(--muted);font-size:12px}
+.notice{padding:11px 14px;border-left:4px solid #c78319;background:#fff5df;border-radius:4px;margin:14px 0}.notice.good{border-color:#23734d;background:#eaf5ee}.notice.bad{border-color:#a52a37;background:#fff0f1}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:9px;overflow:hidden}.filter-help{padding:14px 18px 0;margin:0;color:var(--blue);font-size:13px;font-weight:600}.controls{padding:14px 18px;display:flex;flex-wrap:wrap;align-items:end;gap:12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}input,select,button{font:inherit;border:1px solid #c7d3de;border-radius:5px;background:#fff;color:var(--ink)}input,select{height:36px;padding:6px 10px;max-width:100%}input[type=search]{width:min(290px,76vw)}button{cursor:pointer;padding:7px 12px;min-height:35px;font-weight:600}button:hover{background:var(--pale);border-color:#96b7c7}button:disabled{cursor:default;opacity:.4}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #8ec5de;outline-offset:2px}.sequence-control{flex:1;min-width:260px;max-width:510px}.sequence-control select{width:100%}.button-primary{background:var(--blue);border-color:var(--blue);color:#fff}.button-primary:hover{background:#12526c;color:#fff}
+.table-meta{display:flex;gap:15px;justify-content:space-between;flex-wrap:wrap;padding:10px 18px;background:#f8fafb;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}.table-wrap{overflow:auto;max-height:69vh;border-top:1px solid var(--line)}
+table{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed}.subject-table{min-width:960px}caption{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #e5ebf0;padding:11px 13px;overflow-wrap:anywhere}th{position:sticky;top:0;z-index:3;background:#eaf1f5;color:#263d51;font-size:12px;padding:0;box-shadow:0 1px 0 #cbd7e0}th button{width:100%;display:flex;align-items:center;justify-content:space-between;text-align:left;border:0;border-radius:0;background:transparent;padding:12px 13px;min-height:48px;font-size:12px}th button:hover{background:#dceaf1}th .sort-indicator{white-space:nowrap;color:var(--blue);padding-left:7px;font-size:11px}.subject-row:hover{background:#f2f8fa}.subject-row td{vertical-align:middle}.subject-row td:nth-child(2){font-weight:650}.sequence-count{font-size:18px;font-weight:700}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}.finding-text{white-space:pre-wrap}.badge{display:inline-block;font-size:11px;line-height:1.35;font-weight:750;padding:4px 7px;border-radius:4px;white-space:nowrap}.severity-summary{display:flex;flex-wrap:wrap;gap:5px}.error{background:#fce4e7;color:#9e2034}.review{background:#fff0cf;color:#875400}.not_assessed{background:#e7edf7;color:#3b547d}.unknown{background:#edf0f3;color:#56616b}.passed{background:#e3f3e9;color:#236c45}
+.subject-details>td{padding:16px;background:#f0f5f8}.expanded-heading{font-weight:700;margin:0 0 10px}.finding-scroll{overflow:auto;max-height:58vh;border:1px solid #ccdbe4;border-radius:5px;background:#fff}.finding-table{min-width:1370px}.finding-table th{z-index:2;padding:10px 12px}.finding-table td{font-size:12px;padding:10px 12px}.finding-table tbody tr:nth-child(even){background:#f8fafc}.finding-table tbody tr:hover{background:#eef6fa}.finding-table td:first-child{font-weight:650}
+.done-cell{text-align:center}th.done-cell{padding:12px 8px}.done-cell input{width:18px;height:18px;padding:0;accent-color:var(--blue);cursor:pointer}.subject-row.is-done{background:#edf7ef}.subject-row.is-done:hover{background:#e2f1e6}.completion-note{padding:7px 18px 0;margin:0}
+summary{cursor:pointer;color:var(--blue);font-size:12px;font-weight:650}details[open]{min-width:280px}details pre{font:11px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:270px;overflow:auto;background:#f0f4f7;padding:9px;border-radius:4px;margin:7px 0}.detail-label{font-size:11px;font-weight:700;color:var(--muted);margin:8px 0 2px}.detail-path{font:11px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}.empty{text-align:center;padding:38px!important;color:var(--muted)}.footer{margin-top:17px;max-width:1160px}kbd{font:11px ui-monospace,monospace;border:1px solid #cbd5df;border-radius:3px;background:#fff;padding:1px 4px}noscript{display:block;padding:20px;background:#fff0cf}
+@media(max-width:700px){main{padding:20px 12px}h1{font-size:25px}.stat{min-width:140px;padding:11px 13px}.stat strong{font-size:22px}.controls{padding:13px}.filter-help{padding:13px 13px 0}.table-wrap{max-height:65vh}.table-meta{padding:10px 13px}.subject-details>td{padding:10px}}
+@media print{body{background:#fff}main{padding:0}.controls,.filter-help{display:none}.table-wrap,.finding-scroll{overflow:visible;max-height:none}table{min-width:0!important;font-size:9px}th{position:static}th,td{padding:5px}details{display:none}.panel{border:0}.stats{margin:12px 0}.stat strong{font-size:20px}}
+</style>
+</head>
+<body>
+<main>
+<div class="eyebrow">LUCID · Lucas Utility for Checking Imaging Data</div>
+<h1 id="report-title">PET-MR findings by dated-subject folder</h1>
+<p class="subhead" id="report-subhead"></p>
+<div id="scan-notice" class="notice" role="status"></div>
+<section class="stats" aria-label="Scan summary">
+<div class="stat"><strong id="stat-subjects">—</strong><span>Dated-subject folders completed</span></div>
+<div class="stat"><strong id="stat-files">—</strong><span>DICOM files checked</span></div>
+<div class="stat"><strong id="stat-series">—</strong><span>Affected sequence folders</span></div>
+<div class="stat"><strong id="stat-findings">—</strong><span>Finding records</span></div>
+</section>
+<section class="panel" aria-label="Findings grouped by dated-subject folder">
+<p class="filter-help">Filters select dated-subject folders. Expand a folder to see all its findings.</p>
+<p class="fine completion-note" id="completion-note" role="status">Completion marks are saved in this browser for this report.</p>
+<div class="controls">
+<label>Find dated-subject or exam<input id="search" type="search" placeholder="Folder name or exam…" autocomplete="off"></label>
+<label class="sequence-control">Sequence description<select id="sequence-filter"><option value="">All sequence descriptions</option></select></label>
+<label>Year<select id="year-filter"><option value="">All years</option></select></label>
+<label>Severity<select id="severity-filter"><option value="">All severities</option></select></label>
+<label>Finding type<select id="type-filter"><option value="">All finding types</option></select></label>
+<button id="reset" type="button">Reset view</button>
+<button id="download" type="button" class="button-primary">Download findings for selected subjects</button>
+</div>
+<div class="table-meta"><span id="row-count" aria-live="polite"></span><span id="sort-description"></span><span>Click a heading to sort; <kbd>Shift</kbd>-click adds a second sort.</span></div>
+<div class="table-wrap">
+<table id="findings-table" class="subject-table">
+<caption>One row per dated-subject folder with findings. Expand to see every finding for that folder, including sequences that do not match the filters.</caption>
+<colgroup><col style="width:6%"><col style="width:26%"><col style="width:17%"><col style="width:13%"><col style="width:27%"><col style="width:11%"></colgroup>
+<thead><tr>
+<th scope="col" class="done-cell">Done</th>
+<th scope="col" data-key="dated_subject"><button type="button" data-sort="dated_subject">Dated-subject folder<span class="sort-indicator"></span></button></th>
+<th scope="col" data-key="impacted_sequences"><button type="button" data-sort="impacted_sequences">Impacted sequence folders<span class="sort-indicator"></span></button></th>
+<th scope="col" data-key="finding_count"><button type="button" data-sort="finding_count">Finding records<span class="sort-indicator"></span></button></th>
+<th scope="col" data-key="severity"><button type="button" data-sort="severity">Severity summary<span class="sort-indicator"></span></button></th>
+<th scope="col">Details</th>
+</tr></thead><tbody id="findings-body"></tbody>
+</table>
+</div>
+</section>
+<p class="fine footer">Only dated-subject folders with findings appear in this table. Impacted sequence folders are counted once per exam and folder, even when they have several findings or contain multiple DICOM series. Counts always describe all findings for the subject, including when a filter is active. Expanded detail rows preserve every finding; one finding can appear on multiple rows when several series are affected. <strong>Not assessed</strong> identifies an unresolved validation limit, rather than a confirmed missing or corrupted image.</p>
+<p class="fine footer" id="scope-note"></p>
+<noscript>This report requires JavaScript to display its embedded findings. Use the accompanying CSV or spreadsheet if JavaScript is unavailable.</noscript>
+</main>
+<script id="lucid-data" type="application/json">/*__LUCID_DATA__*/{}</script>
+<script>
+'use strict';
+const DATA = JSON.parse(document.getElementById('lucid-data').textContent);
+const SUMMARY = DATA.summary || {};
+const LABELS = {dated_subject:'Dated-subject folder',impacted_sequences:'Impacted sequence folders',finding_count:'Finding records',severity:'Severity summary'};
+const SEVERITY = {error:0,review:1,not_assessed:2,unknown:3,passed:4};
+const collator = new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+const element = id => document.getElementById(id);
+const text = value => value === undefined || value === null ? '' : String(value);
+const scopeLabel = value => DATA.scope_labels?.[text(value)] || text(value).replaceAll('_',' ') || 'Scope not determined';
+const count = value => value === undefined || value === null ? '—' : Number(value).toLocaleString();
+const pick = (...keys) => {for(const key of keys) if(SUMMARY[key] !== undefined && SUMMARY[key] !== null) return SUMMARY[key];};
+const rows = DATA.rows;
+const subjects = DATA.subjects.map((subject,index)=>({...subject,_index:index,severity:Object.keys(subject.finding_counts).sort((a,b)=>(SEVERITY[a]??99)-(SEVERITY[b]??99)).find(key=>subject.finding_counts[key]>0)||'unknown'}));
+const expanded = new Set();
+const done = new Set();
+const doneStorageKey = 'lucid:done:v1:'+location.pathname;
+const doneStorageUnavailable = 'Browser storage is unavailable. Completion marks are kept only while this page is open.';
+try{
+  const saved=JSON.parse(localStorage.getItem(doneStorageKey)||'[]');
+  if(Array.isArray(saved))for(const id of saved)if(typeof id==='string')done.add(id);
+}catch{element('completion-note').textContent=doneStorageUnavailable;}
+let sortKeys = [{key:'dated_subject',direction:'asc'}];
+let filtered = [];
+
+function option(select,value,label){const node=document.createElement('option');node.value=value;node.textContent=label;select.appendChild(node);}
+for(const description of [...new Set(rows.map(row=>row.sequence_description))].sort(collator.compare)) option(element('sequence-filter'),description,description);
+for(const year of [...new Set(subjects.map(subject=>subject.year).filter(Boolean))].sort()) option(element('year-filter'),year,year);
+for(const severity of [...new Set(rows.map(row=>row.severity))].sort((a,b)=>(SEVERITY[a]??99)-(SEVERITY[b]??99)||collator.compare(a,b))) option(element('severity-filter'),severity,severity.replaceAll('_',' '));
+for(const code of [...new Set(rows.map(row=>row.finding_code).filter(Boolean))].sort(collator.compare)) option(element('type-filter'),code,code.replaceAll('_',' '));
+
+element('report-title').textContent=pick('title') || 'PET-MR findings by dated-subject folder';
+const version=pick('lucid_version','version') || 'not supplied';
+const scope=pick('scope','input_scope') || 'Server folders · 2025–2026';
+const finished=pick('finished_at','completed_at');
+element('report-subhead').textContent='LUCID '+version+' · '+(typeof scope==='string'?scope:JSON.stringify(scope))+(finished?' · Results through '+new Date(finished).toLocaleString():'');
+const totalFolders=pick('subjects_total','folders_total','dated_subjects_total','total_folders');
+const completedFolders=pick('subjects_completed','folders_completed','dated_subjects_completed','completed_folders');
+element('stat-subjects').textContent=completedFolders===undefined?'—':count(completedFolders)+(totalFolders!==undefined?' / '+count(totalFolders):'');
+element('stat-files').textContent=count(pick('dicom_files_checked','files_checked') ?? SUMMARY.counts?.dicom_files_checked);
+element('stat-series').textContent=count(pick('affected_series_count','flagged_series_total','affected_series'));
+element('stat-findings').textContent=count(pick('finding_records','findings_total') ?? SUMMARY.counts?.findings ?? new Set(rows.map(row=>row.finding_id)).size);
+const complete=pick('complete','scan_complete','run_complete');
+const failureValue=pick('execution_failures','folders_failed','failed_folders','jobs_failed');
+const failures=Array.isArray(failureValue)?failureValue.length:Number(failureValue||0);
+const notice=element('scan-notice');
+if(complete===true&&!failures){notice.className='notice good';notice.textContent='Scan completed. '+count(subjects.length)+' dated-subject folders have findings; '+count(Number(totalFolders||subjects.length)-subjects.length)+' have no findings reported.';}
+else if(failures){notice.className='notice bad';notice.textContent=count(failures)+' input folder(s) did not finish successfully. Review their incomplete-validation findings before interpreting scan coverage.';}
+else notice.textContent=complete===false?'This scan is incomplete. Findings and validation limits are listed below.':'Scan completion was not supplied. Check the run summary before interpreting coverage.';
+const notes=[];
+if(SUMMARY.source_metadata_unchanged===true) notes.push('Source-folder metadata was unchanged during validation.');
+if(SUMMARY.source_metadata_unchanged===false){notes.push('Source-folder metadata changed during validation; review the scan receipts.');notice.className='notice bad';notice.textContent='Source-folder metadata changed during validation. Review the affected scan receipts before interpreting the results.';}
+if(SUMMARY.policy_note) notes.push(text(SUMMARY.policy_note));
+notes.push('This is a local-folder validation report. The absence of findings does not certify every possible acquisition or image-quality issue.');
+element('scope-note').textContent=notes.join(' ');
+
+function compareSubjects(a,b){
+  for(const sort of sortKeys){
+    let result=sort.key==='severity'?(SEVERITY[a.severity]??99)-(SEVERITY[b.severity]??99):['impacted_sequences','finding_count'].includes(sort.key)?a[sort.key]-b[sort.key]:collator.compare(text(a[sort.key]),text(b[sort.key]));
+    if(result) return sort.direction==='desc'?-result:result;
+  }
+  return collator.compare(a.dated_subject,b.dated_subject)||a._index-b._index;
+}
+function applyFilters(){
+  const query=element('search').value.trim().toLocaleLowerCase(),sequence=element('sequence-filter').value;
+  const severity=element('severity-filter').value,year=element('year-filter').value,type=element('type-filter').value;
+  filtered=subjects.filter(subject=>(!year||text(subject.year)===year)&&(!query||subject.dated_subject.toLocaleLowerCase().includes(query)||subject.rows.some(row=>text(row.exam).toLocaleLowerCase().includes(query)))&&subject.rows.some(row=>(!sequence||row.sequence_description===sequence)&&(!severity||row.severity===severity)&&(!type||row.finding_code===type))).sort(compareSubjects);
+  renderSubjects();
+}
+function appendCell(tr,value,className){const td=document.createElement('td');td.textContent=text(value);if(className)td.className=className;tr.appendChild(td);return td;}
+function badge(severity,label){const node=document.createElement('span');node.className='badge '+(Object.hasOwn(SEVERITY,severity)?severity:'unknown');node.textContent=label||severity.replaceAll('_',' ');return node;}
+function evidence(row){
+  const details=document.createElement('details'),label=document.createElement('summary');label.textContent='Show evidence';details.appendChild(label);
+  for(const [heading,value] of [['Finding code',row.finding_code],['Series UID(s)',row.series_uid||'[Not determined]'],['Finding scope',scopeLabel(row.mapping_scope)],['Source path',row.source_path],['Source sequence folder',row.source_series_path],['Raw report',row.report_path],['Finding ID',row.finding_id]]){
+    if(!value)continue;
+    const name=document.createElement('div');name.className='detail-label';name.textContent=heading;details.appendChild(name);
+    const content=document.createElement('div');content.className='detail-path';content.textContent=value;details.appendChild(content);
+  }
+  if(row.details!==undefined&&row.details!==null){const pre=document.createElement('pre');pre.textContent=typeof row.details==='string'?row.details:JSON.stringify(row.details,null,2);details.appendChild(pre);}
+  return details;
+}
+function subjectDetails(subject){
+  const tr=document.createElement('tr');tr.className='subject-details';tr.id='subject-details-'+subject._index;tr.dataset.subjectId=subject.subject_id;
+  const cell=appendCell(tr,'');cell.colSpan=6;
+  const heading=document.createElement('p');heading.className='expanded-heading';heading.textContent='All findings for '+subject.dated_subject+' · '+count(subject.impacted_sequences)+' impacted sequence folder(s) · '+count(subject.finding_count)+' finding record(s)';cell.appendChild(heading);
+  const scroll=document.createElement('div');scroll.className='finding-scroll';cell.appendChild(scroll);
+  const table=document.createElement('table');table.className='finding-table';scroll.appendChild(table);
+  const caption=document.createElement('caption');caption.textContent='All findings for '+subject.dated_subject;table.appendChild(caption);
+  const columns=[['Sequence description','25%'],['Exam','11%'],['Series','6%'],['Finding','31%'],['Severity','8%'],['File','10%'],['Evidence','9%']];
+  const colgroup=document.createElement('colgroup'),thead=document.createElement('thead'),head=document.createElement('tr');
+  for(const [label,width] of columns){const col=document.createElement('col');col.style.width=width;colgroup.appendChild(col);const th=document.createElement('th');th.scope='col';th.textContent=label;head.appendChild(th);}
+  table.appendChild(colgroup);thead.appendChild(head);table.appendChild(thead);
+  const body=document.createElement('tbody');table.appendChild(body);
+  for(const row of subject.rows){
+    const finding=document.createElement('tr');finding.dataset.rowId=row.row_id;
+    appendCell(finding,row.sequence_description);appendCell(finding,row.exam,'mono');appendCell(finding,row.series,'mono');appendCell(finding,row.finding,'finding-text');
+    appendCell(finding,'').appendChild(badge(row.severity));appendCell(finding,row.file||'—','mono');appendCell(finding,'').appendChild(evidence(row));body.appendChild(finding);
+  }
+  return tr;
+}
+function renderSubjects(){
+  const body=element('findings-body'),fragment=document.createDocumentFragment();
+  for(const subject of filtered){
+    const tr=document.createElement('tr');tr.className='subject-row'+(done.has(subject.subject_id)?' is-done':'');tr.dataset.subjectId=subject.subject_id;
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=done.has(subject.subject_id);checkbox.setAttribute('aria-label','Mark '+subject.dated_subject+' as done');appendCell(tr,'','done-cell').appendChild(checkbox);
+    checkbox.addEventListener('change',()=>{
+      if(checkbox.checked)done.add(subject.subject_id);else done.delete(subject.subject_id);
+      tr.classList.toggle('is-done',checkbox.checked);
+      try{localStorage.setItem(doneStorageKey,JSON.stringify([...done]));}
+      catch{element('completion-note').textContent=doneStorageUnavailable;}
+    });
+    appendCell(tr,subject.dated_subject,'mono');appendCell(tr,count(subject.impacted_sequences),'sequence-count');appendCell(tr,count(subject.finding_count));
+    const summary=appendCell(tr,''),chips=document.createElement('div');chips.className='severity-summary';summary.appendChild(chips);
+    for(const severity of Object.keys(subject.finding_counts).sort((a,b)=>(SEVERITY[a]??99)-(SEVERITY[b]??99)))if(subject.finding_counts[severity])chips.appendChild(badge(severity,count(subject.finding_counts[severity])+' '+severity.replaceAll('_',' ')));
+    const button=document.createElement('button');button.type='button';button.setAttribute('aria-controls','subject-details-'+subject._index);appendCell(tr,'').appendChild(button);
+    const syncButton=()=>{const open=expanded.has(subject.subject_id);button.textContent=open?'Collapse':'Expand';button.setAttribute('aria-label',(open?'Collapse ':'Expand ')+subject.dated_subject);button.setAttribute('aria-expanded',String(open));};syncButton();
+    button.addEventListener('click',()=>{if(expanded.has(subject.subject_id)){expanded.delete(subject.subject_id);element('subject-details-'+subject._index).remove();}else{expanded.add(subject.subject_id);tr.after(subjectDetails(subject));}syncButton();});
+    fragment.appendChild(tr);if(expanded.has(subject.subject_id))fragment.appendChild(subjectDetails(subject));
+  }
+  if(!filtered.length){const tr=document.createElement('tr'),td=appendCell(tr,subjects.length?'No dated-subject folders match these filters.':'No dated-subject folders with findings were reported.','empty');td.colSpan=6;fragment.appendChild(tr);}
+  body.replaceChildren(fragment);
+  element('row-count').textContent=count(filtered.length)+' of '+count(subjects.length)+' dated-subject folders with findings · '+count(filtered.reduce((sum,subject)=>sum+subject.impacted_sequences,0))+' impacted sequence folders across selected subjects';
+  element('download').disabled=!filtered.length;
+  for(const th of document.querySelectorAll('#findings-table>thead th[data-key]')){
+    const index=sortKeys.findIndex(sort=>sort.key===th.dataset.key);th.querySelector('.sort-indicator').textContent=index<0?'':String(index+1)+(sortKeys[index].direction==='asc'?' ↑':' ↓');
+    if(index===0)th.setAttribute('aria-sort',sortKeys[0].direction==='asc'?'ascending':'descending');else th.removeAttribute('aria-sort');
+  }
+  element('sort-description').textContent='Sort: '+sortKeys.map(sort=>LABELS[sort.key]+(sort.direction==='asc'?' ↑':' ↓')).join(' → ');
+}
+for(const button of document.querySelectorAll('button[data-sort]'))button.addEventListener('click',event=>{
+  const key=button.dataset.sort,index=sortKeys.findIndex(sort=>sort.key===key);
+  if(event.shiftKey&&sortKeys[0].key!==key)sortKeys=[sortKeys[0],{key,direction:index===1&&sortKeys[1].direction==='asc'?'desc':'asc'}];
+  else sortKeys=[{key,direction:index===0&&sortKeys[0].direction==='asc'?'desc':'asc'}];
+  applyFilters();
+});
+element('search').addEventListener('input',applyFilters);
+for(const id of ['sequence-filter','year-filter','severity-filter','type-filter'])element(id).addEventListener('change',applyFilters);
+element('reset').addEventListener('click',()=>{for(const id of ['search','sequence-filter','year-filter','severity-filter','type-filter'])element(id).value='';expanded.clear();sortKeys=[{key:'dated_subject',direction:'asc'}];applyFilters();});
+const CSV_COLUMNS=[['dated_subject','Dated-subject folder'],['sequence_description','Sequence description'],['exam','Exam'],['series','Series'],['finding','Finding'],['severity','Severity'],['file','File'],['details','Details'],['source_path','Source path'],['source_series_path','Source sequence folder'],['report_path','Raw report'],['finding_code','Finding code'],['series_uid','Series UID(s)'],['mapping_scope','Finding scope']];
+function csvCell(value){let string=typeof value==='object'&&value!==null?JSON.stringify(value):text(value);if(/^[\s]*[=+\-@]/u.test(string))string="'"+string;return '"'+string.replaceAll('"','""')+'"';}
+element('download').addEventListener('click',()=>{
+  const lines=[CSV_COLUMNS.map(([,label])=>csvCell(label)).join(','),...filtered.flatMap(subject=>subject.rows).map(row=>CSV_COLUMNS.map(([key])=>csvCell(key==='mapping_scope'?scopeLabel(row[key]):row[key])).join(','))];
+  const url=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}));
+  const link=document.createElement('a');link.href=url;link.download='LUCID_findings_for_selected_subjects.csv';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+applyFilters();
+</script>
+</body>
+</html>

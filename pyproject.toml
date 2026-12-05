@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lucas-lucid"
+version = "0.3.2"
+description = "Lucas Utility for Checking Imaging Data: read-only local PET-MR exam validation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pydicom>=3.0,<4", "numpy>=1.24", "nibabel>=5.2"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+lucid = "lucid.cli:main"
+
+[project.urls]
+Repository = "https://github.com/mh105/lucid"
+Issues = "https://github.com/mh105/lucid/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

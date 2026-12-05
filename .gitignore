@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+node_modules
+.DS_Store
+*.so
+*.dylib
+*.dll
+*.pyd
+*.o
+
+# Local audit evidence and extracted historical distributions.
+/reports/
+/lucas_lucid-*/
+
+# Site-specific trial and Codex workbook helpers remain local.
+/scripts/run_server_trial.py
+/reporting/build_findings_workbook.mjs
+/reporting/verify_findings_workbook.py
