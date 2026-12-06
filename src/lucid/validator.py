@@ -20,7 +20,7 @@ from .policy import (SERVER_REPLAY_SERIES, completeness_allowlist,
 def _status(findings):
     severities = {f.severity for f in findings}
     return next((status for level, status in (("error", "failed"),
-                ("review", "needs_review"), ("not_assessed", "not_assessed"))
+                ("exam", "needs_review"), ("review", "needs_review"), ("not_assessed", "not_assessed"))
                 if level in severities), "passed")
 
 
@@ -273,6 +273,9 @@ def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_c
     from .manual_pet import assess_manual_pet
     manual_findings, manual_assessment = assess_manual_pet(root, results, series, findings)
     findings.extend(manual_findings)
+    from .exam_inventory import assess_exam_count
+    exam_count_findings, exam_count_assessment = assess_exam_count(root, units, results)
+    findings.extend(exam_count_findings)
     counts['manual_pet_exams'] = len(manual_assessment['manual_exams'])
     counts['complete_manual_pet_exams'] = len(manual_assessment['complete_manual_exams'])
     counts['valid_manual_pet_exams'] = len(manual_assessment.get('valid_manual_exams', []))
@@ -313,4 +316,5 @@ def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_c
             "counts": dict(counts), "finding_counts": dict(Counter(f.severity for f in findings)),
             "units": unit_summaries, "series": series,
             "manual_pet_assessment": manual_assessment,
+            "exam_count_assessment": exam_count_assessment,
             "findings": [f.to_dict() for f in findings]}

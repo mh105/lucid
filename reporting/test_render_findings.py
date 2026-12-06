@@ -49,6 +49,51 @@ class RendererTests(unittest.TestCase):
         self.assertEqual(groups[0]['impacted_sequences'], 0)
         self.assertEqual(groups[0]['finding_count'], 1)
 
+    def test_missing_acquisition_keeps_subject_visible_without_local_findings(self):
+        inventory = [{'year': '2026', 'dated_subject': name}
+                     for name in ('26-01-01.1_3T1', '26-01-02.1_3T1')]
+        payload = {'summary': {'input_inventory': inventory, 'subjects_total': 2,
+                              'table_rows': 2, 'finding_records': 2}, 'rows': [
+            {'year': '2026', 'dated_subject': inventory[0]['dated_subject'],
+             'finding_id': 'local-gap', 'severity': 'error', 'finding': 'Missing images'},
+            {'year': '2026', 'dated_subject': inventory[1]['dated_subject'],
+             'finding_id': 'external-missing', 'severity': 'miss', 'series': '005',
+             'finding': 'Acquisition absent from saved server inventory',
+             'source_series_path': '/pet/exam/005', 'mapping_scope': 'series_folder',
+             'details': {'evidence_source': 'F07 reconciliation plan'}}]}
+        html = renderer.render_html(payload)
+        match = re.search(r'<script id="lucid-data" type="application/json">(.*?)</script>', html, re.S)
+        restored = json.loads(match.group(1))
+        self.assertEqual(restored['subjects'][0]['finding_counts'], {'error': 1})
+        missing = restored['subjects'][1]
+        self.assertEqual(missing['dated_subject'], inventory[1]['dated_subject'])
+        self.assertEqual(missing['finding_counts'], {'miss': 1})
+        self.assertEqual(missing['finding_count'], 1)
+        self.assertEqual(missing['impacted_sequences'], 1)
+        self.assertEqual(missing['rows'][0]['details']['evidence_source'], 'F07 reconciliation plan')
+        csv_rows = list(csv.reader(io.StringIO(renderer.render_csv(payload))))
+        self.assertEqual(csv_rows[2][5], 'miss')
+        self.assertEqual(len(csv_rows), 3)
+
+    def test_exam_count_review_keeps_subject_visible_without_inventing_series(self):
+        payload = {'summary': {'subjects_total': 1, 'input_inventory': [
+            {'year': '2026', 'dated_subject': '26-04-20.1_3T1'}]}, 'rows': [{
+                'year': '2026', 'dated_subject': '26-04-20.1_3T1',
+                'finding_id': 'exam-count', 'severity': 'exam',
+                'finding': 'FBB has one exam folder; expected two. Verify the scan record.',
+                'mapping_scope': 'dated_subject', 'details': {'expected_exams': 2,
+                'observed_exams': 1, 'exam_folders': ['7853_04202026']}}]}
+        html = renderer.render_html(payload)
+        match = re.search(r'<script id="lucid-data" type="application/json">(.*?)</script>', html, re.S)
+        restored = json.loads(match.group(1))
+        subject = restored['subjects'][0]
+        self.assertEqual(subject['finding_counts'], {'exam': 1})
+        self.assertEqual(subject['finding_count'], 1)
+        self.assertEqual(subject['impacted_sequences'], 0)
+        self.assertEqual(subject['rows'][0]['details']['observed_exams'], 1)
+        csv_rows = list(csv.reader(io.StringIO(renderer.render_csv(payload))))
+        self.assertEqual(csv_rows[1][5], 'exam')
+
     def test_inventory_mismatches_cannot_silently_omit_subjects(self):
         inventory = [{'year': '2026', 'dated_subject': '26-01-01.1_3T1'}]
         with self.assertRaises(ValueError):

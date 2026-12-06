@@ -127,6 +127,9 @@ def _targets(report, finding):
     units = report.get('units') or []
     path = _path(finding.get('path'))
     details = finding.get('details') or {}
+    if finding.get('code') == 'dated_subject_exam_count':
+        return [{'path': path, 'exam': '', 'description': '[Dated-subject-level finding]',
+                 'uid': '', 'scope': 'dated_subject'}]
     uids = set(details.get('series_instance_uids') or [])
     if details.get('series_instance_uid'):
         uids.add(str(details['series_instance_uid']))
@@ -214,6 +217,8 @@ def normalize_report(report, dated_subject=None, year=None, report_path=''):
         for target in targets:
             scope, folder = target['scope'], target['path']
             exam_name = PurePosixPath(target['exam']).name if target['exam'] else ''
+            if finding.get('code') == 'dated_subject_exam_count':
+                exam_name = ' | '.join(PurePosixPath(exam).name for exam in finding['details']['exams']) or '[No exam folders]'
             if DATED.match(exam_name) or re.fullmatch(r'20\d{2}', exam_name):
                 exam_name = ''
             series_name = PurePosixPath(folder).name
@@ -267,7 +272,10 @@ def normalize_reports(reports):
     summary = {
         'finding_records': finding_records, 'table_rows': len(rows),
         'affected_series_count': len({row['source_series_path'] for row in rows if row['source_series_path']}),
-        'affected_exams_count': len({(row['year'], row['dated_subject'], row['exam']) for row in rows if row['exam'] != '[Not determined]'}),
+        'affected_exams_count': len({(row['year'], row['dated_subject'], exam) for row in rows
+                                    for exam in ([PurePosixPath(path).name for path in row['details']['exams']]
+                                                 if row['finding_code'] == 'dated_subject_exam_count' else [row['exam']])
+                                    if exam != '[Not determined]'}),
         'affected_subjects_count': len({(row['year'], row['dated_subject']) for row in rows}),
         'subjects_total': len(subjects), 'subjects_completed': sum(all(values) for values in subjects.values()),
         'dicom_files_checked': raw_counts['dicom_files_checked'], 'series_total': raw_counts['series'],

@@ -175,6 +175,27 @@ def test_operational_failure_retains_one_dated_subject_level_row():
     assert rows[0]['mapping_scope'] == 'dated_subject'
 
 
+@pytest.mark.parametrize('exams', [[], [EXAM], [EXAM, SUBJECT + '/7102_04082025', SUBJECT + '/7103_04082025']])
+def test_exam_count_review_names_actual_exams_in_one_subject_row(exams):
+    event = finding('dated_subject_exam_count', SUBJECT, {
+        'exams': exams, 'expected_exam_count': 2, 'observed_exam_count': len(exams),
+        'manual_review_required': True})
+    event['severity'] = 'exam'
+    direct = {'exam': SUBJECT, 'path': SUBJECT, 'series_number': 7,
+              'series_description': ['Direct export'], 'series_instance_uid': '1.2.3'}
+    normalized = normalize_reports([report([sequence('001'), direct], findings=[event])])
+    row, = normalized['rows']
+    assert row['exam'] == (' | '.join(Path(exam).name for exam in exams) or '[No exam folders]')
+    assert row['mapping_scope'] == 'dated_subject'
+    assert row['source_series_path'] == ''
+    assert row['series_uid'] == ''
+    assert row['sequence_description'] == '[Dated-subject-level finding]'
+    assert row['severity'] == 'exam'
+    assert normalized['summary']['finding_records'] == 1
+    assert normalized['summary']['affected_series_count'] == 0
+    assert normalized['summary']['affected_exams_count'] == len(exams)
+
+
 def test_duplicate_object_evidence_marks_both_folders_not_only_primary_path():
     first, second = sequence('007'), sequence('008')
     event = finding('duplicate_sop_instance', first['path'], {

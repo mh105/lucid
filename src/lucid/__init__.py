@@ -1,6 +1,6 @@
 """LUCID — Lucas Utility for Checking Imaging Data."""
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"
 
 
 def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_completeness=(), workers=1):

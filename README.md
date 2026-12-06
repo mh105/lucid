@@ -1,6 +1,6 @@
 # LUCID — Lucas Utility for Checking Imaging Data
 
-**Current version: 0.3.3** · Python 3.10+
+**Current version: 0.3.4** · Python 3.10+
 
 LUCID validates local PET-MR exam folders, dated subject folders containing
 multiple exams, and individual series/acquisitions. It supports the legacy
@@ -11,6 +11,16 @@ reports must be written outside the input folders.
 Its rules include lab-specific GE PET-MR completeness and reconstruction
 policies. Review the [implemented checks](#implemented-checks) before applying
 them to another acquisition protocol.
+
+## Changes in 0.3.4
+
+- Check dated-subject PET exam counts: exactly two for FBB and one for PI2620.
+  Deviations use severity `exam` and require manual verification, including
+  documented skipped scans and repeated exams. Tracer evidence is independent
+  of the observed folder count.
+- Display `exam` findings in the HTML report. The report also supports `miss`
+  findings supplied from external missing-acquisition reconciliation evidence;
+  local DICOM validation does not discover wholly absent acquisitions.
 
 ## Changes in 0.3.3
 
@@ -151,7 +161,7 @@ for item in report['findings']:
 
 The returned dictionary is JSON serializable. It includes package/dependency
 versions, input/layout, timings, counts, series numbering summaries, and findings
-with evidence. Severity is `error`, `review`, or `not_assessed`; overall status
+with evidence. Severity is `error`, `exam`, `review`, or `not_assessed`; overall status
 is `failed`, `needs_review`, `not_assessed`, or `passed`. An optional `progress`
 callback receives a dictionary at each series/acquisition boundary.
 
@@ -252,6 +262,16 @@ and derivative checks still run for these acquisitions.
   verified frame and slice geometry consolidates these into one missing-DICOM
   error with the PET coverage evidence attached. Independent or unproven
   ImageIndex discrepancies retain their own coverage finding.
+- **Exam-folder count:** dated-subject folders require exactly two FBB exam
+  folders or one PI2620 exam folder, including wholly empty discovered exams.
+  Radiopharmaceutical metadata identify the tracer independently of exam count;
+  a 70-110 or 90-110 description supplies the existing FBB fallback only when
+  explicit tracer metadata are unavailable. Unknown or conflicting tracer
+  evidence leaves this check unassessed. Count deviations use severity `exam`
+  and require manual review of the scan history and inventory. Documented skipped
+  early scans and repeated exams remain visible; a count deviation alone does
+  not establish data loss. An isolated exam or acquisition cannot establish this
+  dated-subject-folder requirement. JSON retains `exam_count_assessment`.
 - **Manual PET reconstruction retention:** every dated subject folder must have
   exactly one exam with manual PET outputs. Both `i3_dynamic` and
   `SCAN_dynamic` (including `e+1 ` prefixes) are required. The selected late FBB
