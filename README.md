@@ -1,6 +1,6 @@
 # LUCID — Lucas Utility for Checking Imaging Data
 
-**Current version: 0.3.16** · Python 3.10+
+**Current version: 0.3.31** · Python 3.10+
 
 LUCID validates local PET-MR exam folders, dated subject folders containing
 multiple exams, and individual series/acquisitions. It supports the legacy
@@ -11,6 +11,147 @@ reports must be written outside the input folders.
 Its rules include lab-specific GE PET-MR completeness and reconstruction
 policies. Review the [implemented checks](#implemented-checks) before applying
 them to another acquisition protocol.
+
+## Changes in 0.3.31
+
+- Consolidate PET-applicability uncertainty that is fully explained by existing
+  empty-acquisition errors. Retain every empty-series error and the unknown
+  applicability evidence, without another not-assessed or dependent PET finding.
+  Independent unreadable-data uncertainty remains reportable, and observed PET
+  data retain the normal PET requirements. This also applies when a partially
+  empty exam retains MR images, without labelling those images absent.
+
+## Changes in 0.3.30
+
+- Classify fully accounted-for MR-only exams from observed modality and raw-data
+  evidence. Skip their manual PET reconstruction and tracer-based exam-count
+  requirements while preserving every other validation check. Empty or
+  unreadable acquisition units leave PET applicability unassessed, with one
+  shared finding across the two PET requirements. PET images or validated raw
+  PET data retain the existing PET requirements. Record classification and
+  uncertain paths explicitly; patient names do not determine applicability.
+
+## Changes in 0.3.29
+
+- Recognize a supported original GE diffusion acquisition that stops within
+  its first volume when a clean, complete later matching series supplies the
+  full slice grid. Require a valid interleaved prefix of whole slice groups,
+  matching acquisition parameters and diffusion prescription, and agreement
+  between retained images and the later first volume. Preserve actual counts
+  and independent integrity findings. A first-volume fragment without a valid
+  replacement remains a finding; the acquisition-versus-export cause is unknown.
+
+## Changes in 0.3.28
+
+- Infer the reconstruction family of a verified manual GE PET output with a
+  consistently blank series description only when exactly one supported profile
+  passes all protocol checks. Preserve the original description and record the
+  inference separately. An incomplete inferred output can be superseded only by
+  a later complete, compliant reconstruction with matching source and physical
+  and temporal coverage. Ambiguous settings and independent findings remain
+  reportable.
+
+## Changes in 0.3.27
+
+- Apply the metadata-based automatic PET completeness exception to
+  `STATIC 90-110 MIN` as well as `i3_dynamic` and `SCAN_dynamic`, at any series
+  number. Require a consistent populated GE reconstruction protocol on every
+  image. Preserve observed counts and suppressed finding history, independent
+  integrity checks, and the separate requirement for valid manual outputs.
+
+## Changes in 0.3.26
+
+- Recognize a terminal odd/even prefix of complete multiband slice groups in
+  supported original GE diffusion acquisitions as early stopping, even when
+  slice timestamps are unavailable or tied. Require a consistent declared
+  multiband factor, a validated physical slice grid, complete preceding volumes,
+  and a coherent final diffusion volume. Preserve actual counts and independent
+  integrity findings; retain scattered losses and broken slice groups as findings.
+  This policy classification does not establish where acquisition or export stopped.
+
+## Changes in 0.3.25
+
+- Let a complete, clean later localizer supersede an earlier incomplete localizer
+  in the same exam without matching the earlier scan's acquisition parameters,
+  description, image dimensions, prescribed count, or retained orientations.
+  Validate the replacement independently, retain chronology and study identity
+  checks, preserve actual image counts and integrity findings, and keep repeat
+  matching for other MR sequences unchanged.
+
+## Changes in 0.3.24
+
+- Treat incomplete localizers as superseded by a complete, clean, matching later
+  localizer regardless of which image numbers or partial orientations remain.
+  Match retained orientations independently of image numbering and compare slice
+  spacing and phase encoding within each orientation. Preserve actual image
+  counts, protocol and chronology requirements, and independent integrity findings.
+
+## Changes in 0.3.23
+
+- Consolidate the STATIC pre-frame-delay uncertainty with the existing missing
+  injection-datetime error when that missing metadata fully explains why the
+  timing cannot be checked. Require complete, consistent source/output clocks
+  and entered delay. Retain the raw unknown timing check and preserve independent
+  unavailable settings or known timing mismatches.
+
+## Changes in 0.3.22
+
+- For original GE 3D `QSM-rhrcctrl29`, calculate the expected image total as
+  declared images per component multiplied by observed component types when
+  the per-component count agrees with the declared slice and echo dimensions.
+  Preserve all geometry, numbering and integrity checks. Record that this
+  sequence-specific empirical rule cannot independently establish the planned
+  component set.
+
+## Changes in 0.3.21
+
+- Report missing or unrecognized tracer metadata as an exam-level error when
+  PET images are present, including exams with other reconstruction failures.
+  Timing inference can still select the FBB reconstruction requirements, but
+  does not waive this metadata error. Preserve separate tracer conflicts.
+- Consolidate unavailable HEAD attenuation acquisition evidence into the
+  existing segmentation error when HEAD segmentation is incorrect in every
+  image. Retain the raw unknown setting and independent unavailable checks.
+
+## Changes in 0.3.20
+
+- Recognize an incomplete localizer ending partway through an orientation group
+  when a complete, clean later localizer matches the protocol and orientation
+  pattern. Re-centered localizers can replace earlier attempts without matching
+  physical slice positions. Preserve internal-gap and integrity findings and
+  record the earlier deficit and replacement as informational evidence.
+- Require matching physical position grids for other MR repeat replacements,
+  alongside their existing protocol, sampling and complete-repeat checks.
+
+## Changes in 0.3.19
+
+- Ignore server archive folders named `old` directly beneath dated-subject
+  folders, using the existing rule for `mri` processing folders. Exclude their
+  contents before discovery and recursive inspection, including archived copies
+  that would otherwise generate duplicate-image findings.
+
+## Changes in 0.3.18
+
+- Recognize an earlier incomplete or incorrectly configured manual PET output
+  as superseded when a later complete, protocol-compliant output of the same
+  type has matching source identity and validated physical and temporal coverage.
+  Use reconstruction clocks, including full instance-creation timestamps when
+  series timestamps are inherited. Preserve the original assessments and
+  suppressed findings as information linked to the replacement. Missing evidence,
+  corruption, identity conflicts, missing injection metadata and prohibited
+  PI2620 statics remain findings.
+- Require exactly one active manual output per required type after verified
+  supersession. Multiple complete valid outputs remain active and produce a
+  reconstruction-count error. FBB requires i3, SCAN and static; PI2620 requires
+  i3 and SCAN and continues to prohibit manual static outputs.
+
+## Changes in 0.3.17
+
+- Report missing manual PET injection timestamps as `pet_injection_metadata_missing`,
+  separately from reconstruction-setting mismatches. Show evidence for the actual
+  timestamp fields, including missing and blank image counts. Keep both required
+  timestamp checks and their error severity; preserve independent reconstruction
+  mismatches when a series has both kinds of problem.
 
 ## Changes in 0.3.16
 
@@ -199,9 +340,9 @@ lucid validate /data/exam --ignore-completeness MY_DEVELOPMENTAL_RECON \
 Flywheel acquisitions/archives. Use `--layout server` or `--layout flywheel` to
 resolve ambiguous downloads. Only files under the supplied input are inspected;
 an isolated acquisition cannot establish session-wide PET raw-data retention.
-In server layouts, a processing folder named `mri` directly under a dated-subject
-folder is ignored, including its contents. Other folders and Flywheel acquisitions
-named `mri` remain eligible for validation.
+In server layouts, processing folders named `mri` or `old` directly under a dated-subject
+folder are ignored, including their contents. Other folders and Flywheel acquisitions
+with these names remain eligible for validation.
 
 Without `--output`, JSON is written to standard output. Progress goes to standard
 error. `--output` and `--text` create new files and refuse existing report paths.
@@ -354,11 +495,15 @@ and derivative checks still run for these acquisitions.
   parallel or assume 21 images or equal counts per orientation. Unsupported
   localizer dimensions, unavailable counts, and invalid geometry remain explicit;
   numbering gaps, duplicate images, and the other integrity checks still run.
-  Whole missing orientation groups can be treated as an early termination when
-  a complete later localizer in the same exam matches the protocol, sampling
-  parameters, and every retained image's orientation and physical position.
-  Individual missing planes within a retained group remain findings. The
-  exception records the missing groups and replacement series as information.
+  Any incomplete image subset can be treated as an earlier attempt when a
+  complete, clean later localizer in the same exam and study passes independent
+  validation. The earlier scan's description, acquisition parameters, prescribed
+  count, image dimensions, retained orientations and image-number pattern do not
+  have to match the replacement. The later localizer must have valid geometry;
+  independent integrity errors remain findings. Without a qualifying complete later repeat,
+  missing planes and numbering gaps remain findings.
+  The exception records the actual deficit and replacement series as information
+  without establishing whether acquisition or transfer caused the earlier loss.
 - **GE coil calibration completeness:** the confirmed original 3D, single-echo
   magnitude `ASSET Cal` and `Cal RM:8HRBrain` profile requires a consistent
   `ImagesInAcquisition` total on every image, equal to four times the declared
@@ -389,7 +534,11 @@ and derivative checks still run for these acquisitions.
   inconsistent count headers, and the other integrity checks still produce findings.
   Original GE 2D diffusion outputs with complete preceding volumes and a
   geometry-verified odd/even acquisition prefix in the terminal partial volume
-  are classified as early stops under lab policy. Their numbering, spatial,
+  are classified as early stops under lab policy. This includes a proper prefix
+  of complete multiband slice groups when the declared factor and physical grid
+  agree, even if slice timestamps are missing or tied. Every preceding volume
+  must be complete, and broken groups or contradictory evidence remain findings.
+  Their numbering, spatial,
   and volume-count discrepancies are informational; a complete later repeat
   is not required for this specific pattern. JSON preserves the actual counts,
   retained planes, and suppressed findings. This pattern-based classification
@@ -398,21 +547,27 @@ and derivative checks still run for these acquisitions.
   recognized as an early stop when a complete, valid later matching acquisition
   occurs in the same exam. The trailing-volume discrepancy then becomes an informational note;
   internal gaps and unexplained incomplete spatial coverage remain findings.
-  Repeat matching checks protocol and sampling parameters; a terminal `RPT`
+  Supported original GE diffusion fragments confined to the first volume can
+  also be superseded when the clean, complete later matching series supplies
+  the reference slice grid and confirms a valid interleaved acquisition prefix.
+  Every retained position and diffusion encoding must agree with the later
+  first volume. This exception preserves actual counts and independent findings.
+  Repeat matching checks protocol, sampling parameters and physical position
+  grids; the validated first-volume fragment may cover a subset of the later
+  grid. Localizers use the independent replacement validation described above. A terminal `RPT`
   description marker is allowed when the remaining matching criteria agree.
   Matching incomplete repeats cannot supply a replacement: their temporal
   findings remain visible as errors when no complete matching later acquisition
   is available. Known integrity findings also disqualify a later replacement.
-  Repeat suppression is limited to multi-volume original MR and supported
-  multi-plane localizers; incomplete manual PET reconstructions remain findings
-  even when a later PET reconstruction is complete.
+  This MR repeat rule applies to multi-volume original MR and supported
+  multi-plane localizers. Manual PET uses the separate replacement policy below.
 - **PET completeness:** follows standard `ImageIndex` and the declared
   `SeriesType`: slices for static/whole-body, slices times time slices for
   dynamic, and slices times R-R intervals times time slots for gated PET.
   Missing dimensions are unassessed. Generic InstanceNumber alone does not
   replace PET's dimensional index. Under the lab's automatic-reconstruction
-  convention, GE `i3_dynamic` and `SCAN_dynamic` series (including the observed
-  `e+1 ` prefix) with a consistent nonblank GE Recon Protocol
+  convention, GE `i3_dynamic`, `SCAN_dynamic` and `STATIC 90-110 MIN` series
+  (including recognized aliases and the observed `e+1 ` prefix) with a consistent nonblank GE Recon Protocol
   `(0009,10E4)` from `GEMS_PETD_01` on every image are excluded from completeness
   findings. Ordinary `ProtocolName` or a series number alone does not establish
   this exclusion. Corruption, duplicate-image, identity and mixing checks remain
@@ -429,8 +584,12 @@ and derivative checks still run for these acquisitions.
   StudyInstanceUIDs corroborate or qualify the evidence; missing or conflicting
   UIDs do not make the folder-name collision valid. JSON retains one shared
   cohort group with all locations and linked findings on affected subjects.
-- **Exam-folder count:** dated-subject folders require exactly two FBB exam
-  folders or one PI2620 exam folder, including wholly empty discovered exams.
+- **Exam-folder count:** dated-subject folders with PET require exactly two FBB
+  exam folders or one PI2620 exam folder. Confirmed MR-only exams are excluded
+  from this requirement. Empty or unreadable units that prevent determining
+  whether an exam contains PET leave applicability explicitly unassessed.
+  When existing empty-acquisition errors fully explain this uncertainty, the
+  dependent PET assessment is informational and emits no additional finding.
   Radiopharmaceutical metadata identify the tracer independently of exam count;
   a 70-110 or 90-110 description supplies the existing FBB fallback only when
   explicit tracer metadata are unavailable. Unknown or conflicting tracer
@@ -439,8 +598,17 @@ and derivative checks still run for these acquisitions.
   early scans and repeated exams remain visible; a count deviation alone does
   not establish data loss. An isolated exam or acquisition cannot establish this
   dated-subject-folder requirement. JSON retains `exam_count_assessment`.
-- **Manual PET reconstruction retention:** every dated subject folder must have
-  exactly one exam with manual PET outputs. Both `i3_dynamic` and
+- **Manual PET reconstruction retention:** dated subject folders containing PET
+  must have exactly one exam with manual PET outputs. A readable MR-only exam
+  with no PET image or raw-data evidence skips the manual reconstruction
+  requirement while retaining all other validation checks. Empty or unreadable
+  units prevent an MR-only classification and produce an unassessed applicability
+  finding unless existing empty-acquisition errors fully explain that uncertainty.
+  In that case, the empty-series errors carry the issue and PET applicability
+  remains recorded as unknown without another active finding. Existing
+  empty-folder and integrity findings remain. Explicitly
+  exempt expected-empty server replay folders retain their existing handling.
+  Both `i3_dynamic` and
   `SCAN_dynamic` (including `e+1 ` prefixes) are required. The selected late FBB
   exam additionally requires `STATIC 90-110 MIN`. Manual static reconstructions
   in explicitly identified PI2620 exams are errors, even when their images are
@@ -452,14 +620,32 @@ and derivative checks still run for these acquisitions.
   A candidate is
   identified as manual when all images verify the GE private creator and have
   an unfilled reconstruction-protocol field.
-  Each required type needs at least one output that passes count, coverage,
+  For a consistently blank series description, the family can be inferred only
+  when exactly one supported profile passes all protocol checks, including
+  reconstruction settings and frame dimensions/timing. The blank source
+  description is preserved and the inferred family is recorded separately.
+  Each required type needs exactly one active output that passes count, coverage,
   integrity and reconstruction-protocol checks. A unique late-interval exam
   takes precedence over early injection exams. When no reconstruction or timing
   marker identifies an exam, a single inventoried exam folder supplies its ID;
   ambiguous multiple-exam inputs retain a subject-level finding with the candidate
   exam paths. Early FBB exams do not acquire a separate static requirement.
-  Incomplete manual outputs
-  remain findings even when another valid output of the same type satisfies the requirement.
+  An earlier incomplete or incorrectly configured output is inactive only when
+  a later complete, compliant manual reconstruction of the same type and exam
+  has the same study, frame of reference and GE source clock, and independently
+  covers its planned temporal interval and physical image planes. Series clocks
+  must prove the order, or full instance-creation clock ranges must establish it
+  when series clocks are inherited or missing. Conflicting clocks leave the
+  earlier output active. Original count/protocol facts and suppressed findings
+  are retained in linked informational history. Independent integrity and missing
+  injection-metadata findings, and prohibited PI2620 statics, remain active.
+  Uniformly short dynamic-frame attempts can be superseded by a verified
+  300-second reconstruction only with the same source and start, zero entered
+  delay, and coverage of both the old intervals and the corrected prescribed
+  interval. Shifted starts, irregular timing and longer uncovered intervals
+  remain findings.
+  Two valid outputs are both active and produce a duplicate-reconstruction error;
+  an unproven extra invalid output also counts toward this limit.
   Existing findings carry an unmet requirement when they already explain it.
   JSON retains the assessment and candidate evidence; an isolated acquisition
   cannot establish exam-wide retention and is explicitly unassessed.
@@ -469,8 +655,8 @@ and derivative checks still run for these acquisitions.
   not applied to unrelated static, automatic or developmental PET series.
   Recognized manual static outputs retain their parameter checks when present,
   including prohibited PI2620 static outputs. Populated-protocol static outputs
-  do not satisfy manual retention; their ordinary integrity and completeness
-  checks still run.
+  do not satisfy manual retention. Their completeness is excluded by the
+  automatic PET rule; independent integrity checks still run.
 
   | Recorded setting | SCAN_dynamic | i3_dynamic | STATIC 90-110 MIN |
   |---|---|---|---|
@@ -517,24 +703,28 @@ and derivative checks still run for these acquisitions.
 
   Both injection fields are required in `RadiopharmaceuticalInformationSequence
   (0054,0016)` on every manual reconstruction image. A missing/empty sequence or
-  missing/blank field is an `error`, with affected image counts retained in the
-  per-setting evidence. One injection field does not substitute for the other.
+  missing/blank field is a `pet_injection_metadata_missing` error, with evidence
+  identifying each timestamp field and its affected image counts. One injection
+  field does not substitute for the other.
   These presence checks apply to all manual profiles. Static timing additionally
   uses the recorded injection datetime as its post-injection reference.
 
   GE private fields are decoded through their private creators, including
   nested MRAC sequences and remapped private blocks. A definite mismatch emits
-  `pet_reconstruction_protocol_mismatch` (`error`), also used for missing
-  required injection timestamps; other missing, unsupported or uninterpretable
-  required evidence emits
+  `pet_reconstruction_protocol_mismatch` (`error`); missing required injection
+  timestamps use their separate metadata finding. Other missing, unsupported or
+  uninterpretable required evidence emits
   `pet_reconstruction_protocol_unavailable` (`not_assessed`). Findings aggregate
   affected settings per series. JSON `series[].pet_protocol` retains each
   setting's expected values, observations and assessment. Candidate `complete`
   describes image completeness/integrity; `valid` additionally requires protocol
   compliance. `manual_pet_assessment.valid_manual_exams` requires every applicable
-  profile, including static in the selected FBB exam. Unknown tracer metadata
-  remain visible when the FBB static requirement or PI2620 static prohibition
-  cannot be established; a late-interval label alone cannot certify compliance.
+  profile, including static in the selected FBB exam. Missing or unrecognized
+  tracer metadata in an exam with PET images produce an exam-level error even
+  when timing evidence allows FBB reconstruction requirements to be selected;
+  inferred tracer identity does not replace explicit tracer metadata. An
+  unavailable HEAD attenuation acquisition setting remains in the raw evidence
+  without a second finding when HEAD segmentation is incorrect in every image.
 
   Static timing uses GE source scan datetime `(0009,xx0D)`, entered delay
   `(0009,xx6B)`, and `RadiopharmaceuticalStartDateTime (0018,1078)`:
@@ -547,8 +737,11 @@ and derivative checks still run for these acquisitions.
   acquisition start `(0009,xx6C)` minus source scan datetime within one second;
   that tolerance does not relax the 90-minute minimum.
   Missing, unreadable, conflicting injection datetimes or incompatible timestamp
-  timezone information leave timing `not_assessed`. The existing required
-  injection-field presence checks still apply. The injection reference comes
+  timezone information leave the raw timing check `not_assessed`. A separate
+  unavailable-timing finding is consolidated with the existing injection-datetime
+  error only when missing metadata affects every image and the other timing
+  inputs are complete and consistent. The injection-field presence errors remain.
+  The injection reference comes
   from DICOM headers and is not independently verified against REDCap. The
   separate static frame-duration check still requires 1200 seconds.
 
@@ -607,6 +800,12 @@ and derivative checks still run for these acquisitions.
   acquisition-image total supplies an expected output
   count only when corroborated by declared locations, echoes, and component
   metadata; otherwise received-stack spatial coverage is still checked.
+  For the exact `QSM-rhrcctrl29` sequence, a consistent per-component
+  `ImagesInAcquisition` equal to declared locations × declared echoes can be
+  multiplied by the observed component count. This empirical expected total
+  preserves slice, echo, geometry, numbering and integrity checks, but does not
+  establish whether a whole additional component was planned. JSON records
+  the observed-component basis and this limitation as informational evidence.
 - **Numbering observations:** actual internal index gaps are distinguished from
   missing end slices/volumes and from unavailable count metadata. Missing final
   images alone do not establish early termination or a pass. Internal image,
@@ -614,12 +813,16 @@ and derivative checks still run for these acquisitions.
   assign an acquisition, reconstruction or transfer cause. An incomplete
   multiband acquisition can have an expected interleaved partial terminal volume.
   That narrow exception requires declared multiband and acquisition-order
-  evidence; the absence of a final image alone cannot suppress a gap error.
+  evidence; supported original GE diffusion outputs may establish the terminal
+  odd/even group prefix from validated geometry without distinct slice clocks.
+  The absence of a final image alone cannot suppress a gap error.
   For original GE 2D images without usable multiband/timing metadata, an exact
   odd/even interleaved spatial prefix in only the last partial volume can also
   be treated as an early stop when a later matching acquisition has complete
   coverage. Earlier volumes must be complete, and this exception records the
   repeat and spatial evidence without asserting a verified multiband factor.
+  A supported first-volume diffusion fragment instead requires the complete
+  later matching series to establish its reference grid and retained prefix.
   The report records the selected counting
   mode, count sources, spatial/temporal coverage, and explicit exclusions.
   When a validated numbering layout fully explains a spatial-coverage deficit,

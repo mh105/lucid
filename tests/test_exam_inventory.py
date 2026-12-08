@@ -41,16 +41,18 @@ def test_count_deviations_require_manual_review_without_exemptions(tmp_path, tra
     assert assessment['status'] == _status(issues) == 'needs_review'
 
 
-def test_empty_discovered_exam_is_counted_and_sequences_are_not_exams(tmp_path):
+def test_empty_discovered_exam_leaves_pet_exam_count_unassessed(tmp_path):
     root = tmp_path / '26-01-01.1_3T1'
     early, late = [root / name for name in ('8001_01012026', '8002_01012026')]
     early.mkdir(parents=True)
     (late / '401').mkdir(parents=True)
     (late / '402').mkdir()
     _, units, _ = discover_units(root, layout='server')
-    records = [{'RadiopharmaceuticalInformationSequence': [{'Radiopharmaceutical': 'Florbetaben'}]}]
+    records = [{'Modality': 'PT', 'is_image': True,
+                'RadiopharmaceuticalInformationSequence': [{'Radiopharmaceutical': 'Florbetaben'}]}]
     issues, assessment = assess_exam_count(root, units, [(units[-1], records, None)])
-    assert issues == []
+    assert [(issue.code, issue.path) for issue in issues] == [('pet_exam_type_unavailable', str(early))]
+    assert assessment['status'] == 'not_assessed'
     assert assessment['exams'] == [str(early), str(late)]
     assert assessment['observed_exam_count'] == 2
 
@@ -76,7 +78,7 @@ def test_single_exam_or_isolated_acquisition_does_not_assert_subject_count(tmp_p
 def test_unknown_or_conflicting_metadata_never_guesses_from_count_or_patient_name(tmp_path, names, tracer):
     root = tmp_path / '26-01-01.1_3T1'
     unit = Unit(root / '8001_01012026' / '001', exams(root, 1)[0], '001')
-    records = [{'PatientName': 'FBB^1234',
+    records = [{'PatientName': 'FBB^1234', 'Modality': 'PT', 'is_image': True,
                 'RadiopharmaceuticalInformationSequence': [{'Radiopharmaceutical': name} for name in names]}]
     if tracer == 'conflicting':
         records[0]['SeriesDescription'] = 'STATIC 90-110 MIN'
@@ -101,7 +103,9 @@ def test_isolated_acquisition_cannot_assert_exam_count_even_with_dated_label(tmp
 def test_late_window_fallback_identifies_fbb_without_using_exam_count(tmp_path, description):
     root = tmp_path / '26-01-01.1_3T1'
     unit = Unit(root / '8001_01012026' / '001', exams(root, 1)[0], '001')
-    issues, assessment = assess_exam_count(root, [unit], [(unit, [{'SeriesDescription': description}], None)])
+    records = [{'Modality': 'PT', 'is_image': True}, {'Modality': 'MR', 'is_image': True,
+                                                    'SeriesDescription': description}]
+    issues, assessment = assess_exam_count(root, [unit], [(unit, records, None)])
     assert issues[0].severity == 'exam'
     assert assessment['tracer'] == 'fbb'
     assert assessment['tracer_basis'] == 'late_interval_description'
@@ -111,7 +115,7 @@ def test_late_window_fallback_identifies_fbb_without_using_exam_count(tmp_path, 
 def test_explicit_pi_tracer_overrides_a_copied_late_fbb_description(tmp_path):
     root = tmp_path / '26-01-01.1_3T1'
     unit = Unit(root / '8001_01012026' / '001', exams(root, 1)[0], '001')
-    record = {'SeriesDescription': 'STATIC 90-110 MIN',
+    record = {'SeriesDescription': 'STATIC 90-110 MIN', 'Modality': 'PT', 'is_image': True,
               'RadiopharmaceuticalInformationSequence': [{'RadiopharmaceuticalCodeSequence': [
                   {'CodeMeaning': 'PI2620'}]}]}
     issues, assessment = assess_exam_count(root, [unit], [(unit, [record], None)])

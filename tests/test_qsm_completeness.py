@@ -107,6 +107,148 @@ def test_observed_components_do_not_invent_a_whole_output_total():
     assert all(item['observed_spatial_locations'] == 3 for item in result['qsm_echo_component_groups'])
 
 
+def per_component_qsm():
+    records = qsm()
+    for record in records:
+        record.update(SeriesDescription='QSM-rhrcctrl29', ImagesInAcquisition=6, GE_images_in_series=6)
+    return records
+
+
+@pytest.mark.parametrize('description', ['QSM-rhrcctrl29', ' qsm-RHRCCTRL29 '])
+def test_named_qsm_uses_declared_per_component_count_and_records_empirical_scope(description):
+    records = per_component_qsm()
+    for record in records:
+        record['SeriesDescription'] = description
+    findings, result = check_completeness(records, '/qsm')
+    assert findings == [] and result['status'] == 'passed'
+    assert result['expected_count'] == 18 and result['expected_volumes'] == 6
+    evidence = result['qsm_observed_component_total']
+    assert evidence['declared_images_per_component'] == 6
+    assert evidence['observed_component_codes'] == [0, 2, 3]
+    assert evidence['observed_component_count'] == 3 and evidence['calculated_expected_total'] == 18
+    assert evidence['planned_component_set'] is None
+    assert 'wholly absent component' in evidence['limitation']
+    assert result['informational_notes'][0]['details'] == evidence
+
+
+def test_named_qsm_missing_slice_retains_expected_total_and_spatial_deficit():
+    records = per_component_qsm()
+    records.pop(4)
+    findings, result = check_completeness(records, '/qsm')
+    assert result['expected_count'] == 18
+    assert len(result['incomplete_volumes']) == 1
+    assert result['incomplete_volumes'][0]['observed_locations'] == 2
+    assert 'image_number_gaps' in {item.code for item in findings}
+    assert 'planned_count_unavailable' not in {item.code for item in findings}
+
+
+@pytest.mark.parametrize('whole_echo', [True, False])
+def test_named_qsm_missing_echo_or_component_echo_stack_keeps_volume_mismatch(whole_echo):
+    records = [record for record in per_component_qsm()
+               if record['EchoNumbers'] != 2 or not whole_echo and record['GE_complex_component'] != 2]
+    for index, record in enumerate(records, 1):
+        record['InstanceNumber'] = index
+    findings, result = check_completeness(records, '/qsm')
+    assert result['expected_count'] == 18 and result['expected_volumes'] == 6
+    assert result['observed_volumes'] == (3 if whole_echo else 5)
+    assert 'temporal_coverage_incomplete' in {item.code for item in findings}
+    assert 'planned_count_unavailable' not in {item.code for item in findings}
+
+
+def test_named_qsm_observed_component_policy_cannot_detect_a_wholly_absent_component():
+    records = [record for record in per_component_qsm() if record['GE_complex_component'] != 2]
+    for index, record in enumerate(records, 1):
+        record['InstanceNumber'] = index
+    findings, result = check_completeness(records, '/qsm')
+    assert findings == [] and result['expected_count'] == 12
+    assert result['qsm_observed_component_total']['observed_component_codes'] == [0, 3]
+    assert result['qsm_observed_component_total']['planned_component_set'] is None
+
+
+def test_named_qsm_one_surviving_component_echo_stack_does_not_become_a_single_volume_map():
+    records = [record for record in per_component_qsm()
+               if record['GE_complex_component'] == 0 and record['EchoNumbers'] == 1]
+    for index, record in enumerate(records, 1):
+        record['InstanceNumber'] = index
+    findings, result = check_completeness(records, '/qsm')
+    assert result['expected_count'] == 6
+    assert result['expected_volumes'] == 2 and result['observed_volumes'] == 1
+    assert 'temporal_coverage_incomplete' in {item.code for item in findings}
+
+
+@pytest.mark.parametrize('invalid_echoes', [None, 3])
+def test_named_qsm_one_surviving_stack_does_not_certify_missing_or_conflicting_echo_counts(invalid_echoes):
+    records = [record for record in per_component_qsm()
+               if record['GE_complex_component'] == 0 and record['EchoNumbers'] == 1]
+    records[1]['GE_num_echoes'] = invalid_echoes
+    findings, result = check_completeness(records, '/qsm')
+    assert result['expected_count'] is None
+    assert 'planned_count_unavailable' in {item.code for item in findings}
+
+
+def test_named_qsm_single_observed_component_retains_empirical_count_provenance():
+    records = [record for record in per_component_qsm() if record['GE_complex_component'] == 0]
+    for index, record in enumerate(records, 1):
+        record['InstanceNumber'] = index
+    findings, result = check_completeness(records, '/qsm')
+    assert findings == [] and result['expected_count'] == 6
+    assert result['qsm_observed_component_total']['observed_component_codes'] == [0]
+    assert result['informational_notes'][0]['code'] == 'qsm_observed_component_total'
+
+
+@pytest.mark.parametrize('field,value', [('GE_locations_in_acquisition', None), ('GE_images_in_series', 7)])
+def test_named_qsm_single_component_cannot_bypass_failed_count_corroboration(field, value):
+    records = [record for record in per_component_qsm() if record['GE_complex_component'] == 0]
+    records[1][field] = value
+    (labels, total, sources), _, result = grouped(records)
+    assert labels is not None and total is None
+    assert 'qsm_observed_component_total' not in result
+
+
+@pytest.mark.parametrize('field,value', [
+    ('ImagesInAcquisition', None), ('ImagesInAcquisition', 7), ('ImagesInAcquisition', 6.5),
+    ('GE_num_echoes', None), ('GE_num_echoes', 3), ('GE_num_echoes', 2.5),
+    ('GE_locations_in_acquisition', None), ('GE_locations_in_acquisition', 3.5),
+    ('GE_images_in_series', 7), ('GE_images_in_series', 6.5),
+])
+def test_named_qsm_does_not_derive_total_from_missing_or_conflicting_count_metadata(field, value):
+    records = per_component_qsm()
+    records[1][field] = value
+    (labels, total, sources), _, result = grouped(records)
+    assert labels is not None and total is None
+    assert 'qsm_observed_component_total' not in result
+
+
+def test_named_qsm_can_use_standard_per_component_count_without_redundant_private_count():
+    records = per_component_qsm()
+    for record in records:
+        del record['GE_images_in_series']
+    findings, result = check_completeness(records, '/qsm')
+    assert findings == [] and result['expected_count'] == 18
+
+
+@pytest.mark.parametrize('description', ['QSM synthetic', 'QSM-rhrcctrl29 repeat'])
+def test_observed_component_count_policy_does_not_apply_to_other_qsm_descriptions(description):
+    records = per_component_qsm()
+    records[0]['SeriesDescription'] = description
+    (labels, total, sources), _, result = grouped(records)
+    assert labels is not None and total is None
+    assert 'qsm_observed_component_total' not in result
+
+
+def test_named_qsm_geometry_and_duplicate_planes_remain_reportable():
+    records = per_component_qsm()
+    records[1]['ImagePositionPatient'] = [0, 0, .5]
+    findings, result = check_completeness(records, '/qsm')
+    assert result['expected_count'] == 18
+    assert 'qsm_spatial_grid_inconsistent' in {item.code for item in findings}
+    records = per_component_qsm()
+    records[-1]['ImagePositionPatient'] = records[5]['ImagePositionPatient']
+    findings, result = check_completeness(records, '/qsm')
+    assert result['expected_count'] == 18
+    assert 'spatial_coverage_incomplete' in {item.code for item in findings}
+
+
 def test_equal_plane_counts_do_not_hide_disagreement_between_qsm_spatial_grids():
     records = qsm()
     records[1]['ImagePositionPatient'] = [0, 0, .5]
@@ -126,8 +268,8 @@ def test_qsm_rule_does_not_claim_unverified_export_types(field, value):
     assert result is None
 
 
-def qsm_files(tmp_path):
-    records = qsm()
+def qsm_files(tmp_path, records=None):
+    records = qsm() if records is None else records
     paths = series(tmp_path / '010', instances=range(1, len(records) + 1), expected=3)
     for path, record in zip(paths, records):
         image = pydicom.dcmread(path)
@@ -139,6 +281,7 @@ def qsm_files(tmp_path):
         image.add_new((0x19, 0x107E), 'SS', 2)
         image.add_new((0x43, 0x10), 'LO', 'GEMS_PARM_01')
         image.add_new((0x43, 0x102F), 'SS', record['GE_complex_component'])
+        image[(0x25, 0x1007)].value = record['GE_images_in_series']
         image.save_as(path, enforce_file_format=True)
     return paths
 
@@ -192,6 +335,21 @@ def test_qsm_grouping_does_not_mask_pixel_corruption(tmp_path):
     report = validate_exam(tmp_path, layout='server')
     assert 'pixel_length_mismatch' in codes(report)
     assert report['status'] == 'failed'
+
+
+@pytest.mark.parametrize('issue', ['duplicate', 'pixel_corruption'])
+def test_named_qsm_empirical_total_does_not_waive_integrity_findings(tmp_path, issue):
+    paths = qsm_files(tmp_path, per_component_qsm())
+    if issue == 'duplicate':
+        (paths[0].parent / 'extra_copy.dcm').write_bytes(paths[0].read_bytes())
+    else:
+        image = pydicom.dcmread(paths[0])
+        image.PixelData = b'\0\0'
+        image.save_as(paths[0], enforce_file_format=True)
+    report = validate_exam(tmp_path, layout='server')
+    assert report['series'][0]['numbering']['expected_count'] == 18
+    assert ('duplicate_sop_instance' if issue == 'duplicate' else 'pixel_length_mismatch') in codes(report)
+    assert report['status'] in {'needs_review', 'failed'}
 
 
 def test_multiple_acquisitions_are_not_merged_into_one_echo_component_set():

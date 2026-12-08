@@ -58,9 +58,10 @@ def completeness_exemption(records, allowlist):
 
 
 def automatic_pet_completeness_exemption(records):
-    """Recognize the lab's protocol-linked automatic dynamic PET output."""
+    """Recognize the lab's protocol-linked automatic PET outputs."""
     images = [record for record in records if record.get('is_image')]
-    names = {pet_dynamic_family(str(record.get('SeriesDescription', ''))) for record in images}
+    names = {pet_dynamic_family(str(record.get('SeriesDescription', '')))
+             or pet_static_family(str(record.get('SeriesDescription', ''))) for record in images}
     if not images or not all(str(record.get('Modality', '')).upper() == 'PT'
                              and str(record.get('Manufacturer', '')).upper().startswith('GE ')
                              for record in images) or len(names) != 1 or None in names:

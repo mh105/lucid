@@ -1,4 +1,4 @@
-"""Whole missing localizer orientations require a verified complete repeat."""
+"""Incomplete localizers require a verified complete repeat, allowing re-centering."""
 from copy import deepcopy
 from math import sqrt
 from types import SimpleNamespace
@@ -41,31 +41,25 @@ def test_missing_whole_orientation_groups_including_consolidated_findings(name, 
 
 @pytest.mark.parametrize('tr,shift', [(407.232, (-4.1, -21.1, 0)),
                                     (407.232, (0, 0, 0)), (846.06, (-4.1, -21.1, 0))])
-def test_5197_hv_reference_accepts_changed_tr_and_uniform_in_plane_translation(tr, shift):
+def test_5197_hv_reference_accepts_changed_tr_and_recentered_repeat(tr, shift):
     early, later = checked(localizer()[:11]), checked(localizer(number=3, tr=tr, shift=shift))
     suppress_repeated_early_terminations([early, later])
     assert early[1] == [] and early[2]['unique_dicom_objects'] == 11
-    proof = notes(early)[0]['details']['localizer']['hv_reference_repeat']
-    assert proof['earlier_repetition_time_ms'] == 846.06 and proof['later_repetition_time_ms'] == tr
-    assert proof['frame_of_reference_uid'] == '1.2.5197.100'
-    group = proof['retained_group_translations'][0]
-    assert group['later_minus_earlier_position_mm'] == pytest.approx(shift)
-    assert group['through_plane_shift_mm'] == 0 and 0 < group['overlap_fraction'] <= 1
+    proof = notes(early)[0]['details']['localizer']
+    assert proof['acquisition_parameter_matching_required'] is False
+    assert proof['replacement_expected_locations'] == 33
 
 
 @pytest.mark.parametrize('shared_shift', [(0, -21.1, 0), (0, 0, 0)])
-def test_two_retained_hv_orientations_require_one_shared_world_space_translation(shared_shift):
+def test_two_retained_hv_orientations_allow_recentered_repeat(shared_shift):
     early = checked(localizer()[:22])
     later = checked(localizer(number=3, tr=407.232, shift=shared_shift))
     suppress_repeated_early_terminations([early, later])
     assert early[1] == [] and early[2]['status'] == 'passed'
-    groups = notes(early)[0]['details']['localizer']['hv_reference_repeat']['retained_group_translations']
-    assert len(groups) == 2
-    assert all(group['later_minus_earlier_position_mm'] == pytest.approx(shared_shift) for group in groups)
-    assert all(group['through_plane_shift_mm'] == 0 for group in groups)
+    assert notes(early)[0]['details']['repeated_by_series_number'] == 3
 
 
-def test_individually_in_plane_shifts_in_two_hv_groups_do_not_prove_one_translation():
+def test_localizer_orientation_groups_may_be_recentered_independently():
     early = checked(localizer()[:22])
     records = localizer(number=3, tr=407.232)
     for group, shift in ((records[:11], (-4.1, -21.1, 0)), (records[11:22], (0, -21.1, -4.1))):
@@ -74,18 +68,40 @@ def test_individually_in_plane_shifts_in_two_hv_groups_do_not_prove_one_translat
     later = checked(records)
     assert later[1] == [] and later[2]['status'] == 'passed'
     suppress_repeated_early_terminations([early, later])
-    assert codes(early) == {'missing_images_at_end'} and not notes(early)
+    assert early[1] == [] and early[2]['status'] == 'passed'
+    assert len(notes(early)) == 1
 
 
-@pytest.mark.parametrize('problem', ['no_repeat', 'incomplete_repeat', 'only_one_orientation',
-                                  'missing_terminal_slice', 'missing_internal_slice',
-                                  'through_plane_shift', 'nonuniform_shift', 'nonoverlapping_fov',
-                                  'rotated_planes', 'cropped_matrix', 'changed_fov', 'changed_te',
-                                  'changed_thickness', 'changed_protocol', 'changed_study',
-                                  'missing_frame_uid', 'changed_frame_uid', 'non_ge_repeat',
-                                  'duplicate_early_sop', 'duplicate_later_sop', 'duplicate_later_plane',
-                                  'two_plane_repeat', 'nonunit_missing_orientation'])
-def test_hv_allowance_does_not_hide_unverified_or_mismatched_acquisitions(problem):
+@pytest.mark.parametrize('name', ['HV 3PLoc Reference', '3-Plane Localizer'])
+@pytest.mark.parametrize('position_change', ['through_plane', 'nonoverlapping_fov', 'one_image'])
+def test_localizer_repeat_does_not_require_matching_physical_positions(name, position_change):
+    early = checked(localizer(name=name)[:14])
+    records = localizer(number=3, name=name)
+    if position_change == 'one_image':
+        records[1]['ImagePositionPatient'][0] += .1
+    else:
+        shift = (0, -21.1, 109) if position_change == 'through_plane' else (400, 0, 0)
+        for record in records:
+            record['ImagePositionPatient'] = [value + delta for value, delta in
+                                              zip(record['ImagePositionPatient'], shift)]
+    later = checked(records)
+    assert later[1] == [] and later[2]['status'] == 'passed'
+    suppress_repeated_early_terminations([early, later])
+    assert early[1] == [] and early[2]['status'] == 'passed'
+    assert early[2]['unique_dicom_objects'] == 14
+    assert notes(early)[0]['details']['repeated_by_path'] == '/exam/003'
+
+
+@pytest.mark.parametrize('problem,superseded', [
+    ('no_repeat', False), ('incomplete_repeat', False), ('only_one_orientation', False),
+    ('rotated_planes', True), ('cropped_matrix', True), ('changed_fov', True),
+    ('changed_te', True), ('changed_thickness', True), ('changed_protocol', True),
+    ('changed_study', False), ('missing_frame_uid', True), ('changed_frame_uid', True),
+    ('non_ge_repeat', True), ('duplicate_early_sop', False), ('duplicate_later_sop', False),
+    ('duplicate_later_plane', False), ('two_plane_repeat', False),
+    ('nonunit_missing_orientation', False),
+])
+def test_hv_repeat_requires_valid_later_localizer_without_parameter_matching(problem, superseded):
     left = localizer()[:11]
     right = localizer(number=3, tr=407.232, shift=(-4.1, -21.1, 0))
     changes = {'cropped_matrix': ('Rows', 256), 'changed_fov': ('PixelSpacing', [.6, .6]),
@@ -101,18 +117,6 @@ def test_hv_allowance_does_not_hide_unverified_or_mismatched_acquisitions(proble
     elif problem == 'two_plane_repeat':
         left = localizer(plane_counts=(11, 11))[:11]
         right = localizer(number=3, tr=407.232, shift=(-4.1, -21.1, 0), plane_counts=(11, 11))
-    elif problem == 'missing_terminal_slice':
-        left.pop()
-    elif problem == 'missing_internal_slice':
-        left.pop(5)
-    elif problem == 'through_plane_shift':
-        for record in right:
-            record['ImagePositionPatient'][2] += .1
-    elif problem == 'nonuniform_shift':
-        right[1]['ImagePositionPatient'][0] += .1
-    elif problem == 'nonoverlapping_fov':
-        for record in right:
-            record['ImagePositionPatient'][0] += 400
     elif problem == 'rotated_planes':
         def rotate(vector):
             x, y, z = vector
@@ -141,30 +145,73 @@ def test_hv_allowance_does_not_hide_unverified_or_mismatched_acquisitions(proble
     early, later = checked(left), checked(right)
     before = deepcopy(early[1])
     suppress_repeated_early_terminations([early] if problem == 'no_repeat' else [early, later])
-    assert early[1] == before and early[1]
-    assert not notes(early)
+    if superseded:
+        assert not early[1] and early[2]['status'] == 'passed'
+        assert len(notes(early)) == 1
+    else:
+        assert early[1] == before and early[1]
+        assert not notes(early)
 
 
 @pytest.mark.parametrize('value', [None, 0, -1, float('nan'), float('inf'), True, 'unreadable'])
 @pytest.mark.parametrize('side', ['earlier', 'later'])
-def test_hv_tr_exception_needs_positive_finite_tr_on_every_image(value, side):
+def test_only_the_later_localizer_needs_positive_finite_tr(value, side):
     left, right = localizer()[:11], localizer(number=3, tr=407.232, shift=(-4.1, -21.1, 0))
     records = left if side == 'earlier' else right
     for record in records:
         record['RepetitionTime'] = value
     early, later = checked(left), checked(right)
     suppress_repeated_early_terminations([early, later])
-    assert early[1] and not notes(early)
+    if side == 'earlier':
+        assert not early[1] and early[2]['status'] == 'passed'
+        assert len(notes(early)) == 1
+    else:
+        assert early[1] and not notes(early)
 
 
-@pytest.mark.parametrize('change', ['tr', 'position'])
-def test_regular_2026_localizer_keeps_strict_tr_and_position_matching(change):
+def test_regular_2026_localizer_allows_changed_tr_in_complete_later_repeat():
     left = localizer(name='3-Plane Localizer')[:11]
-    right = localizer(number=3, name='3-Plane Localizer', tr=407.232 if change == 'tr' else 846.06,
-                      shift=(-4.1, -21.1, 0) if change == 'position' else (0, 0, 0))
+    right = localizer(number=3, name='3-Plane Localizer', tr=407.232)
     early, later = checked(left), checked(right)
     suppress_repeated_early_terminations([early, later])
-    assert codes(early) == {'missing_images_at_end'} and not notes(early)
+    assert not codes(early) and early[2]['status'] == 'passed'
+    assert len(notes(early)) == 1
+
+
+@pytest.mark.parametrize('value', [None, 0, -1, float('nan'), float('inf'), True, 'unreadable'])
+def test_complete_later_localizer_needs_positive_finite_te(value):
+    left, right = localizer()[:11], localizer(number=3)
+    for record in right:
+        record['EchoTime'] = value
+    early, later = checked(left), checked(right)
+    before = deepcopy(early[1])
+    suppress_repeated_early_terminations([early, later])
+    assert early[1] == before and early[1]
+    assert not notes(early)
+
+
+@pytest.mark.parametrize('field,value', [('RepetitionTime', 0), ('EchoTime', float('nan'))])
+def test_one_invalid_timing_value_prevents_using_later_localizer(field, value):
+    early = checked(localizer()[:11])
+    records = localizer(number=3)
+    records[-1][field] = value
+    later = checked(records)
+    assert later[2]['status'] == 'passed'
+    before = deepcopy(early[1])
+    suppress_repeated_early_terminations([early, later])
+    assert early[1] == before and not notes(early)
+
+
+def test_later_localizer_cannot_be_a_count_complete_nonlocalizer():
+    early = checked(localizer()[:11])
+    records = run(volumes=4, number=17, time='120200')
+    for record in records:
+        record['StudyInstanceUID'] = '1.2.8032'
+    later = checked(records)
+    assert later[2]['status'] == 'passed' and later[2]['mode'] == 'multi_volume_mr'
+    before = deepcopy(early[1])
+    suppress_repeated_early_terminations([early, later])
+    assert early[1] == before and not notes(early)
 
 
 @pytest.mark.parametrize('location', ['later_series', 'later_file', 'earlier_file'])

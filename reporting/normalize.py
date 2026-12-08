@@ -61,8 +61,9 @@ def _finding_text(finding):
     if code == 'pet_reconstruction_protocol_mismatch':
         parts = []
         for check in details.get('checks', []):
-            label = ('five-minute frame spacing' if check.get('id') == 'frame_schedule_contiguous'
-                     else check.get('id', 'setting').replace('_', ' '))
+            label = {'frame_schedule_contiguous': 'five-minute frame spacing',
+                     'matrix': 'matrix size'}.get(check.get('id'),
+                                                check.get('id', 'setting').replace('_', ' '))
             evidence = check.get('evidence') or {}
             if len(evidence) == 1:
                 observed = next(iter(evidence.values())).get('values', [])

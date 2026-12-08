@@ -161,14 +161,15 @@ def test_incomplete_required_family_annotates_existing_error_without_duplicate(t
     assert assessment['status'] == 'failed'
 
 
-def test_later_valid_same_family_keeps_earlier_partial_review(tmp_path):
+def test_unproven_extra_partial_keeps_its_review_and_fails_exact_count(tmp_path):
     state = session(tmp_path)
     pair(state)
     add_series(state, 403, 'SCAN_dynamic', indices=range(1, 90))
     findings, assessment = assess(state)
-    assert len(findings) == 1 and findings[0].severity == 'review'
-    assert 'manual_pet_requirement' not in findings[0].details
-    assert assessment['status'] == 'passed'
+    assert codes(findings) == {'pet_index_coverage_incomplete', 'manual_pet_reconstruction_multiple'}
+    partial = next(item for item in findings if item.code == 'pet_index_coverage_incomplete')
+    assert partial.severity == 'review' and 'manual_pet_requirement' not in partial.details
+    assert assessment['status'] == 'failed'
 
 
 def test_full_but_wrong_protocol_stays_image_complete_and_does_not_fulfil_family(tmp_path):
@@ -177,14 +178,16 @@ def test_full_but_wrong_protocol_stays_image_complete_and_does_not_fulfil_family
     add_series(state, 402, 'SCAN_dynamic', indices=range(1, 90))
     add_series(state, 405, 'SCAN_dynamic', protocol_status='failed')
     findings, assessment = assess(state)
-    assert codes(findings) == {'pet_index_coverage_incomplete', 'pet_reconstruction_protocol_mismatch'}
+    assert codes(findings) == {'pet_index_coverage_incomplete', 'pet_reconstruction_protocol_mismatch',
+                              'manual_pet_reconstruction_multiple'}
     assert next(item for item in findings if item.code == 'pet_index_coverage_incomplete').severity == 'review'
     candidate = next(item for item in assessment['candidates'] if item['series_number'] == 405)
     assert candidate['complete'] and not candidate['valid']
     assert candidate['protocol_status'] == 'failed'
     assert assessment['status'] == 'failed' and assessment['valid_manual_exams'] == []
     assert assessment['exams'][0]['missing_families'] == []
-    assert all(item.details['manual_pet_requirement']['unmet_families'] == ['scan_dynamic'] for item in findings)
+    duplicate = next(item for item in findings if item.code == 'manual_pet_reconstruction_multiple')
+    assert duplicate.details['family'] == 'scan_dynamic' and duplicate.details['observed_count'] == 2
 
 
 def test_unavailable_protocol_does_not_turn_present_family_into_absence(tmp_path):
@@ -209,21 +212,22 @@ def test_missing_other_family_and_wrong_protocol_are_distinct_findings(tmp_path)
     assert assessment['status'] == 'failed'
 
 
-def test_multiple_manual_series_in_one_exam_are_allowed_but_two_exams_fail(tmp_path):
+def test_duplicate_manual_profiles_and_multiple_manual_exams_are_separate_errors(tmp_path):
     state = session(tmp_path)
     pair(state)
     add_series(state, 403, 'SCAN_dynamic')
-    assert assess(state)[0] == []
+    assert codes(assess(state)[0]) == {'manual_pet_reconstruction_multiple'}
     pair(state, exam='8206_10292026')
     findings, assessment = assess(state)
-    assert codes(findings) == {'manual_pet_multiple_exams'}
-    assert len(assessment['valid_manual_exams']) == 2
+    assert codes(findings) == {'manual_pet_multiple_exams', 'manual_pet_reconstruction_multiple'}
+    assert len(assessment['valid_manual_exams']) == 1
     assert assessment['status'] == 'failed'
 
 
 def test_empty_dated_subject_cannot_pass_manual_requirement(tmp_path):
     findings, assessment = assess(session(tmp_path))
-    assert codes(findings) == {'manual_pet_reconstruction_missing'}
+    assert codes(findings) == {'pet_exam_type_unavailable'}
+    assert assessment['status'] == 'not_assessed'
     assert assessment['complete_manual_exams'] == assessment['valid_manual_exams'] == []
 
 
@@ -368,8 +372,8 @@ def test_non_pet_name_match_cannot_supply_an_unverified_manual_family(tmp_path):
         record['Modality'] = 'MR'
     findings, assessment = assess(state)
     assert assessment['candidates'] == []
-    assert codes(findings) == {'manual_pet_reconstruction_missing'}
-    assert findings[0].details['missing_families'] == ['i3_dynamic', 'scan_dynamic']
+    assert findings == []
+    assert assessment['status'] == 'not_applicable' and assessment['reason'] == 'mr_only'
 
 
 def test_full_exam_without_min_marker_requires_both_families_when_manual_output_exists(tmp_path):

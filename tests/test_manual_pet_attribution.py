@@ -39,7 +39,7 @@ def test_discovery_preserves_a_wholly_empty_exam_as_the_exam(tmp_path):
     assert len(units) == 1 and units[0].exam == str(exam)
     state.units = [(units[0], [], None)]
     findings, _ = assess(state)
-    assert missing_outputs(findings)[0].path == str(exam)
+    assert [(issue.code, issue.path) for issue in findings] == [('pet_exam_type_unavailable', str(exam))]
 
 
 @pytest.mark.parametrize('empty', [False, True])
@@ -54,6 +54,11 @@ def test_single_actual_exam_without_markers_gets_missing_output_finding(tmp_path
     findings, assessment = assess(state)
     missing = missing_outputs(findings)
 
+    if empty:
+        assert not missing
+        assert [(issue.code, issue.path) for issue in findings] == [('pet_exam_type_unavailable', exam)]
+        assert assessment['status'] == 'not_assessed'
+        return
     assert len(missing) == 1
     assert missing[0].path == missing[0].details['exam'] == exam
     assert assessment['exams'][0]['exam'] == exam
@@ -63,10 +68,8 @@ def test_single_actual_exam_without_markers_gets_missing_output_finding(tmp_path
 @pytest.mark.parametrize('description,modality', [
     ('Static Emission 70-110_MIN', 'PT'),
     ('Static Emission 90-110_MIN', 'PT'),
-    ('ZTE-MRAC 70-110_MIN', 'MR'),
-    ('WATER MRAC 90-110_MIN', 'MR'),
 ])
-def test_unique_late_window_in_any_modality_attributes_to_late_exam(tmp_path, description, modality):
+def test_unique_late_window_in_pet_exam_attributes_to_late_exam(tmp_path, description, modality):
     state = session(tmp_path)
     add_exam_series(state, 5, 'i3_dynamic', exam=EARLY,
                     recon_protocol='Automatic', protocol_status='not_applicable')
@@ -82,7 +85,7 @@ def test_unique_late_window_in_any_modality_attributes_to_late_exam(tmp_path, de
 
 
 @pytest.mark.parametrize('description', ['Localizer', 'ZTE-MRAC 90-110_MIN'])
-def test_ambiguous_exam_inventory_remains_visible_at_subject_scope(tmp_path, description):
+def test_multiple_mr_only_exams_do_not_require_pet_outputs(tmp_path, description):
     state = session(tmp_path)
     for number, exam in [(1, EARLY), (2, LATE)]:
         add_exam_series(state, number, description, exam=exam, modality='MR')
@@ -90,11 +93,9 @@ def test_ambiguous_exam_inventory_remains_visible_at_subject_scope(tmp_path, des
     findings, assessment = assess(state)
     missing = missing_outputs(findings)
 
-    assert len(missing) == 1
-    assert missing[0].path == missing[0].details['exam'] == str(state.root)
-    assert set(missing[0].details['candidate_exams']) == {
-        str(state.root / EARLY), str(state.root / LATE)}
-    assert assessment['exams'][0]['exam'] == str(state.root)
+    assert not missing and findings == []
+    assert assessment['status'] == 'not_applicable' and assessment['reason'] == 'mr_only'
+    assert set(assessment['mr_only_exams']) == {str(state.root / EARLY), str(state.root / LATE)}
 
 
 def test_wholly_empty_extra_exam_prevents_single_exam_fallback(tmp_path):
@@ -106,8 +107,9 @@ def test_wholly_empty_extra_exam_prevents_single_exam_fallback(tmp_path):
     missing = missing_outputs(findings)
 
     assert len(missing) == 1
-    assert missing[0].path == str(state.root)
-    assert set(missing[0].details['candidate_exams']) == {populated, empty}
+    assert missing[0].path == populated
+    assert set(missing[0].details['candidate_exams']) == {populated}
+    assert any(issue.code == 'pet_exam_type_unavailable' and issue.path == empty for issue in findings)
 
 
 @pytest.mark.parametrize('description', ['ZTE-MRAC 170-110_MIN', 'ZTE-MRAC 90-1100_MIN'])
@@ -119,10 +121,7 @@ def test_late_window_matching_rejects_embedded_longer_numbers(tmp_path, descript
     findings, _ = assess(state)
     missing = missing_outputs(findings)
 
-    assert len(missing) == 1
-    assert missing[0].path == str(state.root)
-    assert set(missing[0].details['candidate_exams']) == {
-        str(state.root / EARLY), str(state.root / LATE)}
+    assert not missing and findings == []
 
 
 def test_isolated_acquisition_keeps_session_requirement_unassessed(tmp_path):

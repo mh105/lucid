@@ -30,6 +30,11 @@ LIMITATIONS = [
     'Recorded ZTE attenuation settings do not establish correct attenuation-map segmentation, source-image selection or anatomical alignment.',
 ]
 
+_INJECTION_FIELDS = {
+    'injection_start_time_present': ('RadiopharmaceuticalStartTime', '(0018,1072)', 'injection start time'),
+    'injection_start_datetime_present': ('RadiopharmaceuticalStartDateTime', '(0018,1078)', 'injection start datetime'),
+}
+
 
 def _number(value):
     if isinstance(value, bool):
@@ -110,6 +115,111 @@ def _evidence(records, fields, cache=None):
     return result
 
 
+def _injection_field_evidence(records, key, tag):
+    """Count each child's failures per image, retaining only actual text values.
+
+    Missing, blank and invalid-type counts can overlap across sequence items;
+    ``nonconforming_images`` counts each failing image once.
+    """
+    counts, values = Counter(), Counter()
+    for record in records:
+        items = record.get('RadiopharmaceuticalInformationSequence')
+        failures, recorded = set(), set()
+        if not isinstance(items, list) or not items:
+            failures.add('missing')
+        else:
+            for item in items:
+                if not isinstance(item, dict) or key not in item:
+                    failures.add('missing')
+                elif item[key] is None or isinstance(item[key], str) and not item[key].strip(' \t\r\n\0'):
+                    failures.add('blank')
+                elif not isinstance(item[key], str):
+                    failures.add('invalid_type')
+                else:
+                    recorded.add(item[key])
+        counts.update(failures)
+        counts['nonconforming'] += bool(failures)
+        values.update(sorted(recorded))
+    return {key: {'tag': tag,
+                  'required_location': 'RadiopharmaceuticalInformationSequence (0054,0016) item',
+                  'values': [{'value': value, 'images': count} for value, count in values.most_common(12)],
+                  'distinct_values': len(values), 'total_images': len(records),
+                  'missing_images': counts['missing'], 'blank_images': counts['blank'],
+                  'invalid_type_images': counts['invalid_type'],
+                  'nonconforming_images': counts['nonconforming']}}
+
+
+def _head_acquisition_covered_by_segmentation(checks):
+    """Consolidate only linked uncertainty after a definitive whole-series failure."""
+    acquisition = next((item for item in checks if item['id'] == 'head_attenuation_acquisition'), None)
+    segmentation = next((item for item in checks if item['id'] == 'head_attenuation_segmentation'), None)
+    if not acquisition or not segmentation:
+        return False
+    images = segmentation.get('mismatching_images', 0)
+    return (acquisition['status'] == 'not_assessed' and acquisition.get('unassessed_images', 0) > 0
+            and segmentation['status'] == 'failed' and images > 0
+            and segmentation.get('matching_images', 0) == segmentation.get('unassessed_images', 0) == 0
+            and sum(acquisition.get(key, 0) for key in ('matching_images', 'mismatching_images', 'unassessed_images')) == images)
+
+
+def _static_delay_covered_by_injection(checks):
+    """Consolidate timing uncertainty only when its injection anchor is missing."""
+    timing = next((item for item in checks if item['id'] == 'pre_frame_delay'), None)
+    injection = next((item for item in checks if item['id'] == 'injection_start_datetime_present'), None)
+    if not timing or not injection:
+        return False
+    images = timing.get('unassessed_images', 0)
+    anchor = injection.get('evidence', {}).get('RadiopharmaceuticalStartDateTime', {})
+    if (timing['status'] != 'not_assessed' or images <= 0
+            or timing.get('matching_images') != 0 or timing.get('mismatching_images') != 0
+            or injection['status'] != 'failed' or injection.get('mismatching_images') != images
+            or injection.get('matching_images') != 0 or injection.get('unassessed_images') != 0
+            or anchor.get('total_images') != images or anchor.get('nonconforming_images') != images
+            or anchor.get('values') != []):
+        return False
+    values = []
+    for field in ('GE_pet_acquisition_delay_s', 'GE_pet_scan_datetime', 'GE_pet_acquisition_start'):
+        evidence = timing.get('evidence', {}).get(field, {})
+        observed = evidence.get('values', [])
+        if (evidence.get('distinct_values') != 1 or evidence.get('missing_images') != 0
+                or len(observed) != 1 or observed[0].get('images') != images):
+            return False
+        values.append(observed[0].get('value'))
+    delay, scan, start = _number(values[0]), _full_timestamp(values[1]), _full_timestamp(values[2])
+    return (delay is not None and delay >= 0 and scan is not None and start is not None
+            and (scan.utcoffset() is None) == (start.utcoffset() is None)
+            and math.isclose((start - scan).total_seconds(), delay, rel_tol=0, abs_tol=1))
+
+
+def _protocol_findings(path, profile, checks):
+    """Separate metadata and setting failures, retaining independent uncertainty."""
+    injection = [item for item in checks if item['status'] == 'failed' and item['id'] in _INJECTION_FIELDS]
+    failed = [item for item in checks if item['status'] == 'failed' and item['id'] not in _INJECTION_FIELDS]
+    acquisition_covered = _head_acquisition_covered_by_segmentation(checks)
+    delay_covered = profile == 'static' and _static_delay_covered_by_injection(checks)
+    unavailable = [item for item in checks if item['status'] == 'not_assessed'
+                   and not (acquisition_covered and item['id'] == 'head_attenuation_acquisition')
+                   and not (delay_covered and item['id'] == 'pre_frame_delay')]
+    result = []
+    if injection:
+        fields = [_INJECTION_FIELDS[item['id']] for item in injection]
+        result.append(finding('pet_injection_metadata_missing', 'error', path,
+                              'Missing PET injection metadata: '
+                              + ', '.join(f'{label} {tag}' for _, tag, label in fields) + '.',
+                              profile=profile, checks=injection))
+    if failed:
+        result.append(finding('pet_reconstruction_protocol_mismatch', 'error', path,
+                              'Manual PET reconstruction settings differ from the required protocol: '
+                              + ', '.join(item['id'].replace('_', ' ') for item in failed) + '.',
+                              profile=profile, checks=failed))
+    if unavailable:
+        result.append(finding('pet_reconstruction_protocol_unavailable', 'not_assessed', path,
+                              'Required manual PET reconstruction settings could not be established: '
+                              + ', '.join(item['id'].replace('_', ' ') for item in unavailable) + '.',
+                              profile=profile, checks=unavailable))
+    return result
+
+
 def _combine(values):
     return False if False in values else None if None in values else True
 
@@ -183,6 +293,39 @@ def _frame_groups(images):
 
 
 def check_pet_protocol(records, path):
+    """Infer a blank manual description only from one fully verified profile."""
+    images = [record for record in records if record.get('is_image')]
+    if not images or not all(
+            (record.get('SeriesDescription') is None
+             or isinstance(record.get('SeriesDescription'), str)
+             and not record['SeriesDescription'].strip())
+            and _text(record.get('Modality')) == 'PT'
+            and str(record.get('Manufacturer', '')).upper().startswith('GE ')
+            and record.get('GE_reconstruction_protocol_creator') == 'GEMS_PETD_01'
+            and (record.get('GE_reconstruction_protocol') is None
+                 or isinstance(record.get('GE_reconstruction_protocol'), str)
+                 and not record['GE_reconstruction_protocol'].strip()) for record in images):
+        return _check_pet_protocol(records, path)
+    matches, profiles = [], []
+    for family in PET_PROTOCOL_PROFILES:
+        findings, assessment = _check_pet_protocol(records, path, family=family)
+        profiles.append({'profile': family, 'status': assessment['status'],
+                         'nonpassing_checks': [check['id'] for check in assessment['checks']
+                                               if check['status'] not in {'passed', 'not_applicable'}]})
+        if not findings and assessment['status'] == 'passed':
+            matches.append(assessment)
+    if len(matches) != 1:
+        return _check_pet_protocol(records, path)
+    assessment, = matches
+    assessment['profile_inference'] = {
+        'basis': 'unique_supported_profile_from_reconstruction_settings',
+        'profile': assessment['profile'],
+        'original_series_description': _evidence(images, ('SeriesDescription',))['SeriesDescription'],
+        'candidate_profiles': profiles}
+    return [], assessment
+
+
+def _check_pet_protocol(records, path, *, family=None):
     """Return protocol findings and an explicit per-setting assessment.
 
     Completeness remains a separate check. A missing image does not become a
@@ -192,6 +335,8 @@ def check_pet_protocol(records, path):
     assessment = {'status': 'not_applicable', 'profile': None, 'checks': [], 'limitations': []}
     descriptions = {str(record.get('SeriesDescription', '')) for record in images}
     names = {pet_dynamic_family(name) or pet_static_family(name) for name in descriptions}
+    if family is not None:
+        names = {family}
     if not images or not names & PET_PROTOCOL_PROFILES.keys() or not any(
             _text(record.get('Modality')) == 'PT' for record in images):
         return [], assessment
@@ -264,12 +409,11 @@ def check_pet_protocol(records, path):
                     and all(isinstance(item, dict) and isinstance(item.get(key), str)
                             and bool(item[key].strip(' \t\r\n\0')) for item in items))
 
-        for name, key, tag in (
-                ('injection_start_time_present', 'RadiopharmaceuticalStartTime', '(0018,1072)'),
-                ('injection_start_datetime_present', 'RadiopharmaceuticalStartDateTime', '(0018,1078)')):
-            check(name, f'Nonblank {key} {tag} in RadiopharmaceuticalInformationSequence (0054,0016).',
-                  ('RadiopharmaceuticalInformationSequence',),
-                  lambda r, k=key: injection_present(r, k))
+        for name, (key, tag, _) in _INJECTION_FIELDS.items():
+            item = check(name, f'Nonblank {key} {tag} in RadiopharmaceuticalInformationSequence (0054,0016).',
+                         ('RadiopharmaceuticalInformationSequence',),
+                         lambda r, k=key: injection_present(r, k))
+            item['evidence'] = _injection_field_evidence(images, key, tag)
 
         def reconstruction_method(record):
             method = _text(record.get('ReconstructionMethod'))
@@ -522,18 +666,21 @@ def check_pet_protocol(records, path):
                         'message': 'A spatially complete shorter final PET frame follows complete 300-second frames and is accepted under the terminal-frame policy.',
                         'details': receipt})
 
+    if _head_acquisition_covered_by_segmentation(checks):
+        assessment.setdefault('informational_notes', []).append({
+            'code': 'head_acquisition_unavailable_with_failed_segmentation',
+            'message': 'The unavailable HEAD acquisition setting remains in the per-setting evidence; '
+                       'no additional finding is emitted because HEAD segmentation is incorrect in every image.',
+            'details': {'unavailable_check': 'head_attenuation_acquisition',
+                        'reported_failed_check': 'head_attenuation_segmentation'}})
+    if assessment['profile'] == 'static' and _static_delay_covered_by_injection(checks):
+        assessment.setdefault('informational_notes', []).append({
+            'code': 'static_delay_unavailable_with_missing_injection_datetime',
+            'message': 'The unavailable post-injection timing remains in the per-setting evidence; '
+                       'no additional finding is emitted because the required injection datetime is already reported missing or invalid.',
+            'details': {'unavailable_check': 'pre_frame_delay',
+                        'reported_failed_check': 'injection_start_datetime_present'}})
     failed = [item for item in checks if item['status'] == 'failed']
     unavailable = [item for item in checks if item['status'] == 'not_assessed']
     assessment['status'] = 'failed' if failed else 'not_assessed' if unavailable else 'passed'
-    result = []
-    if failed:
-        result.append(finding('pet_reconstruction_protocol_mismatch', 'error', path,
-                              'Manual PET reconstruction settings differ from the required protocol: '
-                              + ', '.join(item['id'].replace('_', ' ') for item in failed) + '.',
-                              profile=assessment['profile'], checks=failed))
-    if unavailable:
-        result.append(finding('pet_reconstruction_protocol_unavailable', 'not_assessed', path,
-                              'Required manual PET reconstruction settings could not be established: '
-                              + ', '.join(item['id'].replace('_', ' ') for item in unavailable) + '.',
-                              profile=assessment['profile'], checks=unavailable))
-    return result, assessment
+    return _protocol_findings(path, assessment['profile'], checks), assessment

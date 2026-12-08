@@ -46,7 +46,7 @@ def _original_mr(records):
     return bool(images)
 
 
-def _interleaved_terminal_candidate(records, numbers, context, summary):
+def _interleaved_terminal_candidate(records, numbers, context, summary, *, first_volume_reference=None):
     """Describe an interleaved terminal partial volume; do not suppress it yet."""
     if (not numbers or context is None or not _original_mr(records)
             or not summary.get('missing_number_count')
@@ -55,7 +55,8 @@ def _interleaved_terminal_candidate(records, numbers, context, summary):
         return None
     labels, locations, spatial = context
     expected = summary.get('expected_volumes')
-    if not spatial or not expected or len(set(numbers)) != len(numbers) or min(numbers) != 1:
+    if (not spatial or not expected or len(set(numbers)) != len(numbers)
+            or first_volume_reference is None and min(numbers) != 1):
         return None
     groups = defaultdict(list)
     for number, label, location in zip(numbers, labels, locations):
@@ -64,7 +65,8 @@ def _interleaved_terminal_candidate(records, numbers, context, summary):
             return None
         groups[volume].append((number, location))
     last = max(groups)
-    if last < 2 or last >= expected or set(groups) != set(range(1, last + 1)):
+    if (last < (2 if first_volume_reference is None else 1)
+            or last >= expected or set(groups) != set(range(1, last + 1))):
         return None
     for volume, group in groups.items():
         planes = [location for _, location in group]
@@ -73,33 +75,100 @@ def _interleaved_terminal_candidate(records, numbers, context, summary):
     retained = {location for _, location in groups[last]}
     if not 2 <= len(retained) < spatial:
         return None
-    reference = {location: (number - 1) % spatial for number, location in groups[1]}
+    reference = ({location: (_integer(record.get('InstanceNumber')) - 1) % spatial
+                  for location, record in first_volume_reference.items()}
+                 if first_volume_reference is not None else
+                 {location: (number - 1) % spatial for number, location in groups[1]})
     if set(reference) != set(range(spatial)) or set(reference.values()) != set(range(spatial)):
         return None
     if any(location not in reference or (number - 1) // spatial + 1 != volume
            or (number - 1) % spatial != reference[location]
            for volume, group in groups.items() for number, location in group):
         return None
+    order_size, retained_units, packet_evidence = spatial, retained, {}
+    if summary.get('count_model') == 'ge_prescribed_diffusion_dimensions':
+        declarations = [[record[key] for key in ('GE_multiband_factor', 'ParallelReductionFactorOutOfPlane')
+                         if record.get(key) is not None] for record in records]
+        if any(declarations):
+            factors = [[_integer(value) if not isinstance(value, bool) else None for value in values]
+                       for values in declarations]
+            if (any(not values or None in values or len(set(values)) != 1 for values in factors)
+                    or len({values[0] for values in factors}) != 1):
+                return None
+            factor = factors[0][0]
+            if factor > 1:
+                uids = [record.get('SOPInstanceUID') for record in records]
+                if (spatial % factor or len(records) != len(numbers)
+                        or len(numbers) != len(labels) or len(numbers) != len(locations)
+                        or not all(uids) or len(set(uids)) != len(uids)
+                        or any(_integer(record.get('ImagesInAcquisition')) not in
+                               {None, summary.get('expected_count')} for record in records)):
+                    return None
+                record_groups = defaultdict(list)
+                for record, number in zip(records, numbers):
+                    record_groups[(number - 1) // spatial + 1].append(record)
+                for group in record_groups.values():
+                    try:
+                        bvalue = float(_single(group, 'GE_bvalue'))
+                        gradient = np.asarray(_single(group, 'GE_gradient'), dtype=float)
+                        if (not np.isfinite(bvalue) or bvalue < 0 or gradient.shape != (3,)
+                                or not np.isfinite(gradient).all()):
+                            return None
+                    except (TypeError, ValueError):
+                        return None
+                packets = spatial // factor
+                retained_packets = {location % packets for location in retained}
+                if retained != {packet + band * packets
+                                for packet in retained_packets for band in range(factor)}:
+                    return None
+                times = {location: _seconds(record.get('AcquisitionTime'))
+                         for record, number, location in zip(records, numbers, locations)
+                         if (number - 1) // spatial == 0}
+                if (first_volume_reference is None and all(value is not None for value in times.values())
+                        and len(set(times.values())) > 1):
+                    if any(len({times[packet + band * packets] for band in range(factor)}) != 1
+                           for packet in range(packets)):
+                        return None
+                    if max(times[location] for location in retained) >= min(
+                            times[location] for location in set(reference) - retained):
+                        return None
+                    packet_clocks = defaultdict(list)
+                    for record, number, location in zip(records, numbers, locations):
+                        acquired = _seconds(record.get('AcquisitionTime'))
+                        if acquired is not None:
+                            packet_clocks[((number - 1) // spatial, location % packets)].append(acquired)
+                    if any(max(clocks) - min(clocks) > 1e-4 for clocks in packet_clocks.values()):
+                        return None
+                order_size, retained_units = packets, retained_packets
+                packet_evidence = {'multiband_factor': factor,
+                                   'retained_acquisition_packets': len(retained_packets),
+                                   'total_acquisition_packets': packets,
+                                   'packet_order_model': 'odd_even_separated_bands'}
     for descending in (False, True):
-        planes = list(range(spatial))[::(-1 if descending else 1)]
+        planes = list(range(order_size))[::(-1 if descending else 1)]
         for first_parity in (0, 1):
             order = planes[first_parity::2] + planes[1 - first_parity::2]
-            if retained == set(order[:len(retained)]):
+            if retained_units == set(order[:len(retained_units)]):
                 return {'last_observed_volume': last, 'complete_prior_volumes': last - 1,
                         'observed_last_volume_locations': len(retained), 'expected_spatial_locations': spatial,
                         'retained_physical_location_ids': sorted(retained),
                         'candidate_slice_order': 'descending' if descending else 'ascending',
                         'first_parity': first_parity,
-                        'evidence_scope': 'Odd/even physical-plane prefix; a complete later matching acquisition is required. Multiband factor and acquisition cause are not established.'}
+                        **packet_evidence,
+                        'evidence_scope': (
+                            'Separated-band odd/even packet prefix with a consistent declared multiband factor; '
+                            'actual acquisition chronology and cause are not established.' if packet_evidence else
+                            'Odd/even physical-plane prefix; a complete later matching acquisition is required. '
+                            'Multiband factor and acquisition cause are not established.')}
     return None
 
 
 def suppress_incomplete_multiband_interleaving(records, numbers, context, findings, summary):
-    """Accept only a timed acquisition prefix in the last partial MB volume.
+    """Record diffusion-prefix candidates and accept timed partial MB volumes.
 
     A missing terminal image or a multiband factor by itself is insufficient.
     The first complete volume supplies the actual slice acquisition ordering;
-    no vendor-specific odd/even slice order is guessed.
+    this timed route does not guess a vendor-specific odd/even slice order.
     """
     candidate = _interleaved_terminal_candidate(records, numbers, context, summary)
     if candidate:
@@ -200,9 +269,12 @@ def suppress_interleaved_diffusion_early_stop(findings, summary):
     if not removed:
         return
     findings[:] = [item for item in findings if item not in removed]
-    evidence = {**candidate, 'evidence_scope':
-                'Geometry-verified odd/even terminal slice prefix, classified as early stopping under the lab policy. '
-                'Multiband factor and acquisition cause are not established.'}
+    scope = ('Geometry-verified terminal prefix of complete separated-band packets with a consistent declared multiband factor, '
+             'classified as early stopping under the lab policy. Actual acquisition chronology and cause are not established.'
+             if candidate.get('multiband_factor') else
+             'Geometry-verified odd/even terminal slice prefix, classified as early stopping under the lab policy. '
+             'Multiband factor and acquisition cause are not established.')
+    evidence = {**candidate, 'evidence_scope': scope}
     summary['interleaved_terminal_volume_candidate'] = evidence
     _note(summary, 'early_termination_interleaved',
           'A terminal interleaved partial volume after complete preceding GE diffusion volumes is treated as an early acquisition stop.',
@@ -220,20 +292,26 @@ def _single(records, field):
     return values[0] if all(str(value) == str(values[0]) for value in values) else None
 
 
-def _hv_localizer_pair(left, right):
-    frame = _single(left, 'FrameOfReferenceUID')
-    return (isinstance(frame, str) and bool(frame.strip())
-            and frame == _single(right, 'FrameOfReferenceUID')
-            and all(re.sub(r'[\s_-]+', ' ', str(_single(group, 'SeriesDescription')).strip()).casefold()
-                    == 'hv 3ploc reference' for group in (left, right))
-            and all(str(record.get('Manufacturer', '')).upper().startswith('GE ')
-                    for group in (left, right) for record in group))
+def _orientation_groups(records):
+    groups = []
+    for record in records:
+        orientation = np.asarray(record['ImageOrientationPatient'], dtype=float)
+        if orientation.shape != (6,) or not np.isfinite(orientation).all():
+            raise ValueError('Invalid localizer orientation')
+        group = next((group for direction, group in groups
+                      if np.allclose(direction, orientation, atol=1e-4, rtol=0)), None)
+        if group is None:
+            group = []
+            groups.append((orientation, group))
+        group.append(record)
+    return groups
 
 
-def _matching_protocol(left, right, *, localizer=False):
+def _matching_protocol(left, right, *, localizer=False, positions_subset=False):
+    if localizer:
+        return True  # The later localizer is validated independently below.
     if not _original_mr(left) or not _original_mr(right):
         return False
-    hv_localizer = localizer and _hv_localizer_pair(left, right)
     for field in ('SeriesDescription', 'ProtocolName', 'MRAcquisitionType'):
         a, b = _single(left, field), _single(right, field)
         if a is None or b is None:
@@ -245,8 +323,6 @@ def _matching_protocol(left, right, *, localizer=False):
             return False
     for field in ('Rows', 'Columns', 'PixelSpacing', 'SliceThickness', 'ImageOrientationPatient',
                   'RepetitionTime', 'EchoTime', 'SpacingBetweenSlices', 'FlipAngle'):
-        if localizer and field == 'ImageOrientationPatient':
-            continue  # Localizer orientations are matched per group below.
         a, b = _single(left, field), _single(right, field)
         if (field in {'SpacingBetweenSlices', 'FlipAngle'} and a is None and b is None
                 and not any(record.get(field) is not None and record.get(field) != ''
@@ -255,11 +331,6 @@ def _matching_protocol(left, right, *, localizer=False):
         if a is None or b is None:
             return False
         try:
-            if hv_localizer and field == 'RepetitionTime':
-                if any(isinstance(value, bool) or not np.isscalar(value)
-                       or not np.isfinite(float(value)) or float(value) <= 0 for value in (a, b)):
-                    return False
-                continue
             a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
             if a.shape != b.shape or not np.allclose(a, b, atol=1e-4, rtol=1e-5):
                 return False
@@ -270,6 +341,25 @@ def _matching_protocol(left, right, *, localizer=False):
         if a != b or a is None and any(record.get(field) is not None and record.get(field) != ''
                                       for group in (left, right) for record in group):
             return False
+    try:
+        orientation = np.asarray(_single(left, 'ImageOrientationPatient'), dtype=float)
+        if orientation.shape != (6,):
+            return False
+        normal = np.cross(orientation[:3], orientation[3:])
+        positions = [np.asarray(sorted({tuple(record['ImagePositionPatient']) for record in group}),
+                                dtype=float) for group in (left, right)]
+        positions = [values[np.argsort(values @ normal)] for values in positions]
+        a, b = positions
+        if (a.ndim != 2 or a.shape[1] != 3 or b.ndim != 2 or b.shape[1] != 3
+                or not np.isfinite(a).all() or not np.isfinite(b).all()):
+            return False
+        if positions_subset:
+            if any(not np.any(np.all(np.isclose(plane, b, atol=1e-3, rtol=0), axis=1)) for plane in a):
+                return False
+        elif a.shape != b.shape or not np.allclose(a, b, atol=1e-3, rtol=0):
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
     return True
 
 
@@ -331,95 +421,107 @@ def _complete_repeat(records, summary, findings=()):
             and not summary.get('incomplete_volumes') and not summary.get('missing_number_count'))
 
 
+def _first_volume_diffusion_fragment(records, summary, later_records, later_summary):
+    """Validate a first-volume packet prefix against a clean matching later series."""
+    if any(item.get('count_model') != 'ge_prescribed_diffusion_dimensions'
+           for item in (summary, later_summary)):
+        return None
+    images = [record for record in records if record.get('is_image')]
+    later_images = [record for record in later_records if record.get('is_image')]
+    spatial, total = summary['expected_spatial_locations'], summary['expected_count']
+    frame = _single(images, 'FrameOfReferenceUID')
+    if (not isinstance(frame, str) or not frame.strip()
+            or frame != _single(later_images, 'FrameOfReferenceUID')
+            or _series_time(images) is None or _series_time(later_images) is None):
+        return None
+    for field in ('GE_diffusion_type', 'GE_diffusion_directions', 'GE_diffusion_b0_volumes'):
+        value = _integer(_single(images, field))
+        if value is None or value != _integer(_single(later_images, field)):
+            return None
+    declarations = [[_integer(record[key]) if not isinstance(record[key], bool) else None
+                     for key in ('GE_multiband_factor', 'ParallelReductionFactorOutOfPlane')
+                     if record.get(key) is not None] for record in [*images, *later_images]]
+    if (any(not values or None in values or len(set(values)) != 1 for values in declarations)
+            or len({values[0] for values in declarations}) != 1 or declarations[0][0] < 2
+            or any(_integer(record.get(field)) not in {None, total}
+                   for record in [*images, *later_images]
+                   for field in ('ImagesInAcquisition', 'GE_images_in_series'))):
+        return None
+    uids = [record.get('SOPInstanceUID') for record in images]
+    if (not all(uids) or len(set(uids)) != len(images)
+            or set(uids).intersection(record.get('SOPInstanceUID') for record in later_images)):
+        return None
+    numbers = [_integer(record.get('InstanceNumber')) for record in images]
+    if None in numbers or any(number > spatial for number in numbers):
+        return None
+    reference_records = [record for record in later_images if _integer(record.get('InstanceNumber')) <= spatial]
+    try:
+        orientation = np.asarray(_single(later_images, 'ImageOrientationPatient'), dtype=float)
+        normal = np.cross(orientation[:3], orientation[3:])
+        reference_records.sort(key=lambda record: np.asarray(record['ImagePositionPatient']) @ normal)
+        reference = dict(enumerate(reference_records))
+        by_number = {_integer(record['InstanceNumber']): (location, record)
+                     for location, record in reference.items()}
+        locations = []
+        for record, number in zip(images, numbers):
+            location, matching = by_number[number]
+            if not np.allclose(record['ImagePositionPatient'], matching['ImagePositionPatient'], atol=1e-3, rtol=0):
+                return None
+            locations.append(location)
+        for field, shape in (('GE_bvalue', ()), ('GE_gradient', (3,))):
+            a, b = (np.asarray(_single(group, field), dtype=float) for group in (images, reference_records))
+            if (a.shape != shape or b.shape != shape or not np.isfinite(a).all()
+                    or not np.isfinite(b).all() or not np.allclose(a, b, atol=1e-6, rtol=0)):
+                return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    candidate = _interleaved_terminal_candidate(
+        images, numbers, ([1] * len(images), locations, spatial), summary,
+        first_volume_reference=reference)
+    if candidate and candidate.get('multiband_factor'):
+        return {**candidate, 'first_volume_fragment': True,
+                'evidence_scope': 'Complete separated-band packet prefix in the first diffusion volume, verified against the ordinal and physical grid of a complete matching later series. The later series slice clocks are not evidence of the earlier fragment acquisition order. Acquisition and transfer causes remain unresolved.'}
+    return None
+
+
 def _localizer_repeat(records, summary, later_records, later_summary):
-    """Accept whole missing orientations; HV repeats may translate within planes."""
+    """Validate the later localizer without matching the failed attempt's parameters."""
     images = [record for record in records if record.get('is_image')]
     later_images = [record for record in later_records if record.get('is_image')]
     total = summary.get('expected_count')
-    if (not total or total != later_summary.get('expected_count')
+    if (not total or not _original_mr(later_images)
             or len(images) != summary.get('unique_dicom_objects')
             or len(images) != summary.get('observed_spatial_locations')
             or not 0 < len(images) < total
             or any(not record.get('SOPInstanceUID') for record in images)
             or len({record.get('SOPInstanceUID') for record in images}) != len(images)):
         return None
-    groups, later_by_number = [], {_integer(record.get('InstanceNumber')): record for record in later_images}
-    retained_numbers = [_integer(record.get('InstanceNumber')) for record in images]
-    if None in retained_numbers or len(set(retained_numbers)) != len(images):
-        return None
-    hv_localizer = _hv_localizer_pair(records, later_records)
-    translations = defaultdict(list)
     try:
-        for record in later_images:
-            orientation = np.asarray(record['ImageOrientationPatient'], dtype=float)
-            group = next((group for direction, group in groups
-                          if np.allclose(direction, orientation, atol=1e-4, rtol=0)), None)
-            if group is None:
-                group = []
-                groups.append((orientation, group))
-            group.append(_integer(record.get('InstanceNumber')))
-        retained = set(retained_numbers)
-        missing_groups = [numbers for _, numbers in groups if not retained.intersection(numbers)]
-        if not missing_groups or len(missing_groups) == len(groups):
+        groups = _orientation_groups(later_images)
+        normals = np.asarray([np.cross(direction[:3], direction[3:]) for direction, _ in groups])
+        if len(groups) != 3 or not np.allclose(normals @ normals.T, np.eye(3), atol=1e-4, rtol=0):
             return None
-        if any(retained.intersection(numbers) and not set(numbers) <= retained for _, numbers in groups):
-            return None
-        if hv_localizer:
-            normals = np.asarray([np.cross(direction[:3], direction[3:]) for direction, _ in groups])
-            if len(groups) != 3 or not np.allclose(normals @ normals.T, np.eye(3), atol=1e-4, rtol=0):
-                return None
-            for direction, _ in groups:
-                axes = np.asarray([direction[:3], direction[3:], np.cross(direction[:3], direction[3:])])
-                if not np.allclose(axes @ axes.T, np.eye(3), atol=1e-4, rtol=0):
-                    return None
-            pixels = np.asarray(_single(later_images, 'PixelSpacing'), dtype=float)
-            if pixels.shape != (2,):
-                return None
-            extent = np.asarray([float(_single(later_images, 'Columns')),
-                                 float(_single(later_images, 'Rows'))]) * pixels[::-1]
-            if not np.isfinite(extent).all() or np.any(extent <= 0):
-                return None
-        for record, number in zip(images, retained_numbers):
-            later = later_by_number.get(number)
-            if later is None or not np.allclose(record['ImageOrientationPatient'], later['ImageOrientationPatient'],
-                                               atol=1e-4 if hv_localizer else 1e-3, rtol=0):
-                return None
-            if hv_localizer:
-                group = next(index for index, (_, numbers) in enumerate(groups) if number in numbers)
-                translations[group].append(np.asarray(later['ImagePositionPatient'], dtype=float)
-                                           - np.asarray(record['ImagePositionPatient'], dtype=float))
-            elif not np.allclose(record['ImagePositionPatient'], later['ImagePositionPatient'], atol=1e-3, rtol=0):
-                return None
-        if translations:
-            all_offsets = [offset for offsets in translations.values() for offset in offsets]
-            if not np.allclose(all_offsets, all_offsets[0], atol=1e-3, rtol=0):
-                return None
-        shifts = []
-        for group, offsets in translations.items():
-            direction, numbers = groups[group]
+        for direction, _ in groups:
             axes = np.asarray([direction[:3], direction[3:], np.cross(direction[:3], direction[3:])])
-            offset = offsets[0]
-            if offset.shape != (3,) or not np.isfinite(offsets).all():
+            if not np.allclose(axes @ axes.T, np.eye(3), atol=1e-4, rtol=0):
                 return None
-            in_plane = axes[:2] @ offset
-            through_plane = float(axes[2] @ offset)
-            overlap = extent - np.abs(in_plane)
-            if abs(through_plane) > 1e-3 or np.any(overlap <= 0):
-                return None
-            shifts.append({'image_numbers': sorted(numbers),
-                           'later_minus_earlier_position_mm': offset.tolist(),
-                           'in_plane_shift_mm': in_plane.tolist(), 'through_plane_shift_mm': through_plane,
-                           'overlap_fraction': float(np.prod(overlap / extent))})
+        for record in later_images:
+            for field in ('RepetitionTime', 'EchoTime'):
+                value = record.get(field)
+                if (isinstance(value, bool) or not np.isscalar(value)
+                        or not np.isfinite(float(value)) or float(value) <= 0):
+                    return None
     except (KeyError, TypeError, ValueError):
         return None
+    retained = {_integer(record.get('InstanceNumber')) for record in images}
     return {'expected_locations': total, 'observed_locations': len(images),
-            'retained_orientation_groups': len(groups) - len(missing_groups),
-            'expected_orientation_groups': len(groups),
-            'missing_orientation_image_numbers': [sorted(numbers) for numbers in missing_groups],
-            **({'hv_reference_repeat': {'earlier_repetition_time_ms': float(_single(records, 'RepetitionTime')),
-                                       'later_repetition_time_ms': float(_single(later_records, 'RepetitionTime')),
-                                       'frame_of_reference_uid': _single(records, 'FrameOfReferenceUID'),
-                                       'retained_group_translations': shifts}} if hv_localizer else {})}
+            'replacement_expected_locations': later_summary.get('expected_count'),
+            'coverage_pattern': ('contiguous_image_number_prefix'
+                                 if retained == set(range(1, len(images) + 1)) else 'arbitrary_partial_images'),
+            'physical_position_matching_required': False,
+            'acquisition_parameter_matching_required': False,
+            'retained_orientation_groups': summary.get('orientation_group_count'),
+            'expected_orientation_groups': len(groups)}
 
 
 def _related_findings(records, findings):
@@ -452,10 +554,14 @@ def suppress_repeated_early_terminations(checked, integrity_findings=()):
             for item in findings)
         early_tail = _early_tail(records, summary)
         candidate = summary.get('interleaved_terminal_volume_candidate') if not early_tail else None
+        first_fragment = (summary.get('count_model') == 'ge_prescribed_diffusion_dimensions'
+                          and summary.get('observed_volumes') == 1
+                          and (summary.get('expected_volumes') or 0) > 1
+                          and bool(summary.get('incomplete_volumes')))
         if candidate and sum(bool(record.get('is_image')) for record in records) != summary.get('unique_dicom_objects'):
             candidate = None
         if not localizer and (not any(item.code == 'temporal_coverage_incomplete' for item in findings)
-                              or not early_tail and candidate is None):
+                              or not early_tail and candidate is None and not first_fragment):
             continue
         uid, study = _single(records, 'SeriesInstanceUID'), _single(records, 'StudyInstanceUID')
         if uid is None or study is None:
@@ -465,14 +571,16 @@ def suppress_repeated_early_terminations(checked, integrity_findings=()):
             if (_single(later_records, 'StudyInstanceUID') != study
                     or _single(later_records, 'SeriesInstanceUID') in {None, uid}
                     or later_summary.get('mode') != summary.get('mode')
-                    or later_summary.get('expected_spatial_locations') != summary.get('expected_spatial_locations')
-                    or later_summary.get('expected_volumes') != summary.get('expected_volumes')
+                    or not localizer and (
+                        later_summary.get('expected_spatial_locations') != summary.get('expected_spatial_locations')
+                        or later_summary.get('expected_volumes') != summary.get('expected_volumes'))
                     or not _later(records, later_records)
-                    or not _matching_protocol(records, later_records, localizer=localizer)):
+                    or not _matching_protocol(records, later_records, localizer=localizer,
+                                              positions_subset=first_fragment)):
                 continue
             blockers = [*later_findings, *_related_findings(later_records, integrity_findings)]
             if not _complete_repeat(later_records, later_summary, blockers):
-                if not localizer and any(item.code in {'temporal_coverage_incomplete', 'spatial_coverage_incomplete',
+                if not localizer and not first_fragment and any(item.code in {'temporal_coverage_incomplete', 'spatial_coverage_incomplete',
                                                        'image_number_gaps', 'missing_images_at_end'}
                                          for item in later_findings):
                     incomplete_matches.append((later_records, later_findings, later_summary))
@@ -480,6 +588,10 @@ def suppress_repeated_early_terminations(checked, integrity_findings=()):
             localizer_evidence = _localizer_repeat(records, summary, later_records, later_summary) if localizer else None
             if localizer and localizer_evidence is None:
                 continue
+            if first_fragment:
+                candidate = _first_volume_diffusion_fragment(records, summary, later_records, later_summary)
+                if candidate is None:
+                    continue
             excluded = {'temporal_coverage_incomplete'}
             if localizer:
                 excluded = {'image_number_gaps', 'missing_images_at_end', 'spatial_coverage_incomplete'}
@@ -488,7 +600,8 @@ def suppress_repeated_early_terminations(checked, integrity_findings=()):
             removed = [item for item in findings if item.code in excluded]
             findings[:] = [item for item in findings if item not in removed]
             _note(summary, 'early_termination_repeated',
-                  'Whole localizer orientation groups are absent and a complete later acquisition matches every retained plane; the spatial deficit is treated as an early termination.' if localizer else
+                  'An incomplete localizer is followed by an independently valid complete later localizer in this exam; the earlier deficit is informational without requiring its acquisition parameters or retained orientations to match. Acquisition and transfer causes remain unresolved.' if localizer else
+                  'A first-volume diffusion fragment is followed by a complete matching later series; the earlier deficit is informational. Acquisition and transfer causes remain unresolved.' if first_fragment else
                   'A terminal interleaved partial volume is followed by a complete matching acquisition; its explained completeness findings are treated as an early termination.' if candidate else
                   'Trailing planned volumes are absent and a complete matching acquisition appears later in this exam; the volume-count mismatch is treated as an early termination.',
                   repeated_by_series_instance_uid=_single(later_records, 'SeriesInstanceUID'),

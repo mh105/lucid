@@ -143,7 +143,8 @@ def test_static_label_does_not_establish_tracer_or_allow_unknown_tracer_to_pass(
     findings, assessment = assess(state)
 
     assert codes(findings) == {'manual_pet_tracer_unavailable'}
-    assert assessment['status'] == assessment['exams'][0]['status'] == 'not_assessed'
+    assert findings[0].severity == 'error'
+    assert assessment['status'] == assessment['exams'][0]['status'] == 'failed'
     assert assessment['exams'][0]['tracer_basis'] == 'late_interval_description'
     assert assessment['valid_manual_exams'] == []
 
@@ -202,7 +203,8 @@ def test_radionuclide_alone_cannot_identify_a_tracer(tmp_path):
     dynamic_pair(state, '18Fluorine')
     findings, assessment = assess(state)
     assert codes(findings) == {'manual_pet_tracer_unavailable'}
-    assert assessment['status'] == 'not_assessed'
+    assert findings[0].severity == 'error'
+    assert assessment['status'] == 'failed'
     assert assessment['valid_manual_exams'] == []
 
 

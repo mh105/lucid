@@ -401,18 +401,22 @@ def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_c
     findings = consolidate_nested_duplicates(findings, {str(unit.path): len(records)
                                                        for unit, records, _ in results})
     from .manual_pet import assess_manual_pet
-    manual_findings, manual_assessment = assess_manual_pet(root, results, series, findings)
+    manual_findings, manual_assessment = assess_manual_pet(root, results, series, findings, inventory=units)
     findings.extend(manual_findings)
     from .exam_inventory import assess_exam_count
-    exam_count_findings, exam_count_assessment = assess_exam_count(root, units, results)
+    exam_count_findings, exam_count_assessment = assess_exam_count(root, units, results, findings=findings)
     findings.extend(exam_count_findings)
     counts['manual_pet_exams'] = len(manual_assessment['manual_exams'])
     counts['complete_manual_pet_exams'] = len(manual_assessment['complete_manual_exams'])
     counts['valid_manual_pet_exams'] = len(manual_assessment.get('valid_manual_exams', []))
+    counts['superseded_manual_pet_series'] = sum(
+        not candidate.get('active', True) for candidate in manual_assessment.get('candidates', []))
     counts['pet_protocol_mismatch_series'] = sum(
-        item.get('pet_protocol', {}).get('status') == 'failed' for item in series)
+        item.get('pet_protocol', {}).get('status') == 'failed' and not item.get('manual_pet_supersession')
+        for item in series)
     counts['pet_protocol_unassessed_series'] = sum(
-        item.get('pet_protocol', {}).get('status') == 'not_assessed' for item in series)
+        item.get('pet_protocol', {}).get('status') == 'not_assessed' and not item.get('manual_pet_supersession')
+        for item in series)
     counts['manual_pet_requirement_failed_exams'] = sum(
         exam['status'] == 'failed' for exam in manual_assessment['exams'])
     counts["units"] = len(units)

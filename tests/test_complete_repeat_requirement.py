@@ -1,4 +1,4 @@
-"""A partial MR acquisition needs a complete later replacement, never PET."""
+"""MR repeat rules require complete replacements; PET has a separate policy."""
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -100,7 +100,7 @@ def test_ineligible_later_series_cannot_supply_the_required_complete_original_mr
 
 
 @pytest.mark.parametrize('description', ['SCAN_dynamic', 'i3_dynamic'])
-def test_complete_later_manual_pet_never_suppresses_the_earlier_partial_review(description):
+def test_mr_repeat_rule_does_not_handle_manual_pet(description):
     results = []
     for number, count, time in ((402, 3, '120000'), (405, 6, '120200')):
         records = pet(slices=3, times=2, kind='DYNAMIC')[:count]

@@ -338,7 +338,7 @@ def test_static_cannot_contain_a_second_observed_volume():
     assert checks['frame_schedule_contiguous']['status'] == 'not_applicable'
 
 
-def test_automatic_static_is_not_a_manual_protocol_target_but_completeness_remains_active():
+def test_automatic_static_excludes_manual_protocol_and_completeness_checks():
     from lucid.completeness import check_completeness
 
     records = [record for record in static_records() if record['ImageIndex'] != 45]
@@ -348,8 +348,10 @@ def test_automatic_static_is_not_a_manual_protocol_target_but_completeness_remai
     assert findings == [] and assessment['status'] == 'not_applicable' and checks == {}
     assert assessment['reason'] == 'automatic_pet_reconstruction'
     findings, summary = check_completeness(records, '/exam/402')
-    assert summary['status'] != 'excluded'
-    assert any(item.code == 'pet_index_coverage_incomplete' and item.severity == 'error' for item in findings)
+    assert findings == [] and summary['status'] == 'excluded'
+    assert summary['expected_count'] == 89 and summary['coverage_missing_count'] == 1
+    assert summary['completeness_exclusion']['reason'] == 'automatic_pet_reconstruction'
+    assert summary['suppressed_completeness_findings'][0]['code'] == 'pet_index_coverage_incomplete'
 
 
 @pytest.mark.parametrize('field,value', [('GE_reconstruction_protocol_creator', 'UNKNOWN'),
@@ -542,12 +544,14 @@ def test_vpfxs_alias_keeps_missing_injection_fields_and_other_protocol_findings(
     findings, assessment, checks = assess(records)
     assert assessment['status'] == 'failed'
     assert [(item.code, item.severity) for item in findings] == [
+        ('pet_injection_metadata_missing', 'error'),
         ('pet_reconstruction_protocol_mismatch', 'error'),
         ('pet_reconstruction_protocol_unavailable', 'not_assessed')]
     assert {item['id'] for item in findings[0].details['checks']} == {
-        'injection_start_time_present', 'injection_start_datetime_present', 'subsets'}
+        'injection_start_time_present', 'injection_start_datetime_present'}
+    assert {item['id'] for item in findings[1].details['checks']} == {'subsets'}
     expected_unassessed = {'z_filter', 'pre_frame_delay'} if family == 'static' else {'z_filter'}
-    assert {item['id'] for item in findings[1].details['checks']} == expected_unassessed
+    assert {item['id'] for item in findings[2].details['checks']} == expected_unassessed
     assert checks['reconstruction_method']['status'] == 'passed'
 
 
@@ -709,7 +713,7 @@ def test_manual_injection_timestamps_must_be_nonblank_on_every_image(family, fie
     findings, assessment, checks = assess(records)
     errors = [item for item in findings if item.severity == 'error']
     assert assessment['status'] == 'failed'
-    assert len(errors) == 1 and errors[0].code == 'pet_reconstruction_protocol_mismatch'
+    assert len(errors) == 1 and errors[0].code == 'pet_injection_metadata_missing'
     assert [item['id'] for item in errors[0].details['checks']] == [check]
     assert checks[check]['mismatching_images'] == 1
     assert checks[check]['matching_images'] == len(records) - 1

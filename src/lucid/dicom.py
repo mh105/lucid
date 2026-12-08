@@ -39,6 +39,7 @@ FIELDS = (
     'SamplesPerPixel', 'RescaleSlope', 'RescaleIntercept', 'RescaleType',
     'Units', 'DiffusionBValue', 'AcquisitionTime', 'ContentTime', 'AcquisitionDateTime',
     'ProtocolName', 'SequenceName', 'ScanOptions', 'ReceiveCoilName', 'SeriesDate', 'SeriesTime', 'AcquisitionDate',
+    'ContentDate', 'InstanceCreationDate', 'InstanceCreationTime', 'TimezoneOffsetFromUTC',
     'RectilinearPhaseEncodeReordering', 'ParallelReductionFactorOutOfPlane',
     'SeriesType', 'ImageIndex', 'NumberOfRRIntervals', 'NumberOfTimeSlots', 'FrameReferenceTime',
     'ConcatenationUID', 'InConcatenationNumber', 'Manufacturer', 'SoftwareVersions',

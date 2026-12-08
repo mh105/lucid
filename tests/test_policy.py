@@ -125,7 +125,8 @@ def test_every_image_must_match_a_completeness_exception(tmp_path):
     assert 'image_number_gaps' in codes(report)
 
 
-def test_new_developmental_name_excludes_incomplete_pet_index_coverage(tmp_path):
+@pytest.mark.parametrize('tracer', ['Florbetaben', None])
+def test_new_developmental_name_excludes_incomplete_pet_index_coverage(tmp_path, tracer):
     from pydicom.uid import PositronEmissionTomographyImageStorage
 
     paths = series(tmp_path / '007', instances=(1, 2, 3), expected=4, modality='PT')
@@ -136,9 +137,14 @@ def test_new_developmental_name_excludes_incomplete_pet_index_coverage(tmp_path)
         image.NumberOfSlices = 4
         image.ImageIndex = index
         image.SeriesDescription = 'NOT_DIAGNOSTIC_MRgTOFBSREM_b50_bm20'
+        if tracer is not None:
+            item = pydicom.Dataset()
+            item.Radiopharmaceutical = tracer
+            image.RadiopharmaceuticalInformationSequence = [item]
         image.save_as(path, enforce_file_format=True)
     report = validate_exam(tmp_path)
-    assert report['status'] == 'passed'
+    assert report['status'] == ('passed' if tracer is not None else 'failed')
+    assert ('manual_pet_tracer_unavailable' in codes(report)) is (tracer is None)
     assert report['series'][0]['numbering']['status'] == 'excluded'
     assert 'pet_index_coverage_incomplete' not in codes(report)
     assert 'image_number_gaps' not in codes(report)

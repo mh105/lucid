@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucas-lucid"
-version = "0.3.16"
+version = "0.3.31"
 description = "Lucas Utility for Checking Imaging Data: read-only local PET-MR exam validation"
 readme = "README.md"
 requires-python = ">=3.10"

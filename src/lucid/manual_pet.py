@@ -6,6 +6,7 @@ import re
 
 from .models import finding
 from .pet_protocol import _full_timestamp, _injection_timestamp, _number
+from .pet_applicability import classify_pet_exams, empty_acquisition_notes
 from .policy import (automatic_pet_completeness_exemption, normalize_description,
                      pet_dynamic_family, pet_static_family)
 
@@ -105,6 +106,9 @@ def _candidate(records, summary, findings):
         return None
     descriptions = {str(record.get('SeriesDescription', '')) for record in images}
     names = {pet_dynamic_family(name) or pet_static_family(name) for name in descriptions}
+    inference = summary.get('pet_protocol', {}).get('profile_inference')
+    if inference:
+        names = {inference['profile']}
     if not names & {'i3_dynamic', 'scan_dynamic', 'static'}:
         return None
     verified = bool(images) and all(
@@ -122,7 +126,9 @@ def _candidate(records, summary, findings):
     mode = 'automatic' if automatic else 'manual' if verified and empty and len(names) == 1 and None not in names else 'unverified'
     numbering = summary['numbering']
     diagnostics = [item for item in findings if _related(item, summary['path'])]
-    image_diagnostics = [item for item in diagnostics if not item.code.startswith('pet_reconstruction_protocol_')]
+    image_diagnostics = [item for item in diagnostics
+                         if not item.code.startswith('pet_reconstruction_protocol_')
+                         and item.code != 'pet_injection_metadata_missing']
     complete = (mode == 'manual' and numbering.get('status') == 'passed'
                 and numbering.get('expected_count') is not None
                 and numbering.get('unique_dicom_objects') == numbering['expected_count']
@@ -133,7 +139,7 @@ def _candidate(records, summary, findings):
     status = ('not_applicable' if mode == 'automatic' else 'passed' if valid else 'failed' if mode == 'manual' and (
         protocol_status == 'failed' or numbering.get('status') in {'failed', 'needs_review'}
         or any(item.severity in {'error', 'review'} for item in image_diagnostics)) else 'not_assessed')
-    return {'exam': summary['exam'], 'path': summary['path'],
+    candidate = {'exam': summary['exam'], 'path': summary['path'],
             'series_number': summary['series_number'],
             'series_instance_uid': summary['series_instance_uid'],
             'series_description': summary['series_description'], 'classification': mode,
@@ -141,7 +147,7 @@ def _candidate(records, summary, findings):
             'families': sorted(name for name in names if name),
             'complete': complete, 'protocol_status': protocol_status,
             'compliant': mode == 'manual' and protocol_status == 'passed',
-            'valid': valid, 'status': status, 'image_objects': summary['image_objects'],
+            'valid': valid, 'status': status, 'active': True, 'image_objects': summary['image_objects'],
             'expected_count': numbering.get('expected_count'),
             'coverage_missing_count': numbering.get('coverage_missing_count'),
             'protocol_creator_counts': dict(Counter(str(record.get('GE_reconstruction_protocol_creator'))
@@ -153,6 +159,9 @@ def _candidate(records, summary, findings):
             'reconstruction_protocols': sorted({str(record['GE_reconstruction_protocol']).strip()
                                                for record in images if record.get('GE_reconstruction_protocol')}),
             'diagnostic_codes': sorted({item.code for item in diagnostics})}
+    if inference:
+        candidate['profile_inference'] = inference
+    return candidate
 
 
 def _pi2620_static_findings(candidates, tracer_evidence):
@@ -177,10 +186,45 @@ def _pi2620_static_findings(candidates, tracer_evidence):
     return result
 
 
-def assess_manual_pet(root, units, series, findings):
+def assess_required_manual_families(candidates, required, exam):
+    """Check exactly one active, valid manual output for each required profile."""
+    families, findings = [], []
+    for family in required:
+        matching = [candidate for candidate in candidates if family in candidate['families']]
+        active = [candidate for candidate in matching if candidate.get('active', True)]
+        manual = [candidate for candidate in active if candidate['classification'] == 'manual']
+        unknown = [candidate for candidate in active if candidate['classification'] == 'unverified']
+        valid = [candidate for candidate in manual if candidate['valid']]
+        multiple = len(manual) > 1
+        status = ('failed' if multiple else 'not_assessed' if unknown else 'passed' if valid
+                  else 'not_assessed' if any(candidate['status'] == 'not_assessed' for candidate in manual)
+                  else 'failed')
+        reason = ('manual_output_multiple' if multiple else 'manual_output_unverified' if status == 'not_assessed'
+                  else 'valid_manual_output' if valid else 'manual_output_missing' if not manual
+                  else 'manual_output_invalid')
+        paths = [candidate['path'] for candidate in manual]
+        superseded = [candidate['path'] for candidate in matching
+                      if candidate['classification'] == 'manual' and not candidate.get('active', True)]
+        families.append({'family': family, 'status': status, 'reason': reason,
+                         'candidate_paths': [candidate['path'] for candidate in matching],
+                         'valid_candidate_paths': [candidate['path'] for candidate in valid],
+                         'active_candidate_paths': paths, 'superseded_candidate_paths': superseded,
+                         'required_active_count': 1, 'active_manual_count': len(manual),
+                         'unverified_candidate_paths': [candidate['path'] for candidate in unknown]})
+        if multiple:
+            findings.append(finding('manual_pet_reconstruction_multiple', 'error', exam,
+                                    f'Expected exactly one active manual PET reconstruction for {family}; '
+                                    f'observed {len(manual)}.',
+                                    exam=str(exam), family=family, expected_count=1,
+                                    observed_count=len(manual), candidate_paths=paths,
+                                    superseded_candidate_paths=superseded))
+    return families, findings
+
+
+def assess_manual_pet(root, units, series, findings, *, inventory=None):
     """Return additional findings and explicit subject/exam requirement evidence.
 
-    Each required family needs a complete, protocol-compliant manual output.
+    Each required family needs exactly one active, complete, compliant output.
     Image completeness remains separate from parameter compliance, and existing
     findings carry unmet requirements without duplicate absence findings.
     """
@@ -188,6 +232,11 @@ def assess_manual_pet(root, units, series, findings):
     dated_subject = bool(re.match(r'^\d{2}-\d{2}-\d{2}\.\d+_', root.name))
     isolated = bool(units) and all(unit.standalone for unit, _, _ in units)
     scope = 'dated_subject' if dated_subject else 'acquisition' if isolated else 'exam'
+    applicability = classify_pet_exams(inventory if inventory is not None else
+                                       [unit for unit, _, _ in units], units, findings, root=root)
+    mr_only = {exam for exam, item in applicability.items() if item['classification'] == 'mr_only'}
+    unresolved = {exam for exam, item in applicability.items() if item['classification'] == 'not_assessed'}
+    covered_empty = {exam for exam in unresolved if applicability[exam].get('covered_by_empty_acquisition')}
     records_by_series = defaultdict(list)
     records_by_exam = defaultdict(list)
     triggers = defaultdict(set)
@@ -203,17 +252,18 @@ def assess_manual_pet(root, units, series, findings):
                     bool(re.search(r'(?<!\d)(?:90|70)[\s_]*-[\s_]*110(?!\d)', description)),
                     bool(re.search(r'(?:^|_)min(?:_|$)', normalize_description(description))))
             late, minute = description_flags[description]
-            if late:
+            if late and unit.exam not in mr_only:
                 late_intervals[unit.exam].add(description)
             if minute and str(record.get('Modality', '')).upper() == 'PT':
                 triggers[unit.exam].add(description)
-    candidates = []
+    candidates, candidate_records = [], {}
     for summary in series:
         records = records_by_series[summary['exam'], summary['study_instance_uid'], summary['series_instance_uid']]
         candidate = _candidate(records, summary, findings)
         if candidate:
             candidates.append(candidate)
-    tracer_evidence = {}
+            candidate_records[candidate['path']] = records
+    tracer_evidence, tracer_unavailable = {}, {}
     for exam, records in records_by_exam.items():
         tracer, tracer_names = _tracer(records)
         tracer_evidence[exam] = {'tracer': tracer, 'tracer_names': tracer_names,
@@ -222,8 +272,30 @@ def assess_manual_pet(root, units, series, findings):
             inferred = _infer_fbb_late(records)
             if inferred:
                 tracer_evidence[exam] = inferred
+            if any(record.get('is_image') and str(record.get('Modality', '')).upper() == 'PT'
+                   for record in records):
+                evidence = tracer_evidence[exam]
+                basis = evidence['tracer_basis']
+                if basis == 'radiopharmaceutical_metadata' and exam in late_intervals:
+                    basis = 'late_interval_description'
+                tracer_unavailable[exam] = finding(
+                    'manual_pet_tracer_unavailable', 'error', exam,
+                    'PET tracer metadata are missing or unrecognized; explicit tracer identification is required.',
+                    tracer_names=tracer_names, tracer_basis=basis,
+                    **({'inferred_tracer': evidence['tracer']} if evidence.get('tracer_inference') else {}))
     new = _pi2620_static_findings(candidates, tracer_evidence)
     prohibited_exams = {item.details['exam'] for item in new}
+    new.extend(tracer_unavailable.values())
+    groups = Counter((candidate['exam'], candidate['family']) for candidate in candidates
+                     if candidate['classification'] == 'manual')
+    notes = []
+    if any(count > 1 for count in groups.values()):
+        from .pet_supersession import build_reconstruction_evidence, suppress_superseded_manual_pet
+        evidence = {candidate['path']: build_reconstruction_evidence(candidate_records[candidate['path']])
+                    for candidate in candidates if candidate['classification'] == 'manual'
+                    and groups[candidate['exam'], candidate['family']] > 1}
+        notes = suppress_superseded_manual_pet(candidates, series, findings, evidence)
+    notes.extend(empty_acquisition_notes(applicability))
     assessment = {'scope': scope, 'status': 'not_applicable',
                   'accepted_descriptions': ['i3_dynamic', 'SCAN_dynamic', 'STATIC 90-110 MIN'],
                   'required_descriptions': ['i3_dynamic', 'SCAN_dynamic'],
@@ -233,32 +305,59 @@ def assess_manual_pet(root, units, series, findings):
                                        for exam, names in sorted(triggers.items())],
                   'late_interval_exams': [{'exam': exam, 'descriptions': sorted(names)}
                                           for exam, names in sorted(late_intervals.items())],
-                  'candidates': candidates, 'exams': []}
+                  'candidates': candidates, 'exams': [],
+                  'pet_applicability': list(applicability.values()), 'mr_only_exams': sorted(mr_only)}
+    if notes:
+        assessment['informational_notes'] = notes
     manual_exams = sorted({candidate['exam'] for candidate in candidates if candidate['classification'] == 'manual'})
     complete_exams = sorted({candidate['exam'] for candidate in candidates if candidate['complete']})
     unverified_exams = sorted({candidate['exam'] for candidate in candidates
                                if candidate['classification'] == 'unverified'})
     assessment.update(manual_exams=manual_exams, complete_manual_exams=complete_exams,
                       valid_manual_exams=[], unverified_manual_exams=unverified_exams)
+    if applicability and len(mr_only) == len(applicability):
+        assessment.update(required_manual_exams=0, required_profiles=[], required_descriptions=[],
+                          reason='mr_only')
+        return new, assessment
+    if applicability and len(mr_only | covered_empty) == len(applicability):
+        assessment['reason'] = 'covered_by_empty_acquisition'
+        return new, assessment
     if isolated and (triggers or candidates):
         assessment['status'] = 'failed' if new else 'not_assessed'
         return [*new, finding('manual_pet_session_unavailable', 'not_assessed', root,
                         'An isolated acquisition cannot establish exam-level manual PET reconstruction retention.')], assessment
     if not dated_subject and not triggers and not late_intervals and not manual_exams:
-        return [], assessment
+        if unresolved - covered_empty and any(
+                'MR' in applicability[exam]['modalities'] or applicability[exam]['uncertain_paths']
+                for exam in unresolved - covered_empty):
+            assessment['status'] = 'not_assessed'
+            return [*new, *[finding('pet_exam_type_unavailable', 'not_assessed', exam,
+                                   'PET reconstruction requirements cannot be established from the available acquisition inventory.',
+                                   **applicability[exam]) for exam in sorted(unresolved - covered_empty)]], assessment
+        if new:
+            assessment['status'] = 'failed'
+        return new, assessment
     if dated_subject and len(manual_exams) > 1:
         new.append(finding('manual_pet_multiple_exams', 'error', root,
                            'Manual dynamic PET reconstructions occur in more than one exam of this dated subject.',
                            exams=manual_exams))
     inventory_exams = sorted({unit.exam for unit, _, _ in units
-                              if unit.exam != str(root) and root in Path(unit.exam).parents})
+                              if unit.exam != str(root) and root in Path(unit.exam).parents
+                              and unit.exam not in mr_only | unresolved})
     if dated_subject and len(late_intervals) > 1:
-        required_exams = manual_exams or [str(root)]
+        required_exams = manual_exams or ([str(root)] if set(late_intervals) - unresolved else [])
     else:
-        required_exams = sorted(set(late_intervals or triggers) | set(manual_exams))
+        required_exams = sorted((set(late_intervals or triggers) | set(manual_exams)) - mr_only - unresolved)
     if dated_subject and not required_exams:
-        required_exams = inventory_exams if len(inventory_exams) == 1 else [str(root)]
+        required_exams = inventory_exams if len(inventory_exams) == 1 else [str(root)] if inventory_exams else []
     assessment['candidate_exams'] = inventory_exams
+    for exam in sorted(unresolved - covered_empty):
+        new.append(finding('pet_exam_type_unavailable', 'not_assessed', exam,
+                           'PET reconstruction requirements cannot be established from the available acquisition inventory.',
+                           **applicability[exam]))
+        assessment['exams'].append({'exam': exam, 'status': 'not_assessed', 'families': [],
+                                    'missing_families': [], 'candidate_paths': [],
+                                    'reason': 'pet_applicability_unavailable'})
     for exam in required_exams:
         local = [candidate for candidate in candidates if candidate['exam'] == exam or exam == str(root)]
         evidence = tracer_evidence.get(exam, {'tracer': 'unknown', 'tracer_names': []})
@@ -270,25 +369,14 @@ def assess_manual_pet(root, units, series, findings):
         if tracer == 'fbb' and 'static' not in assessment['required_profiles']:
             assessment['required_profiles'].append('static')
             assessment['required_descriptions'].append('STATIC 90-110 MIN')
-        families = []
-        for family in required:
-            matching = [candidate for candidate in local if family in candidate['families']]
-            manual = [candidate for candidate in matching if candidate['classification'] == 'manual']
-            unknown = [candidate for candidate in matching if candidate['classification'] == 'unverified']
-            valid = [candidate for candidate in manual if candidate['valid']]
-            status = ('passed' if valid else 'not_assessed' if unknown or any(
-                candidate['status'] == 'not_assessed' for candidate in manual) else 'failed')
-            reason = ('valid_manual_output' if valid else 'manual_output_missing' if not manual and not unknown
-                      else 'manual_output_unverified' if status == 'not_assessed' else 'manual_output_invalid')
-            families.append({'family': family, 'status': status, 'reason': reason,
-                             'candidate_paths': [candidate['path'] for candidate in matching],
-                             'valid_candidate_paths': [candidate['path'] for candidate in valid]})
+        families, count_findings = assess_required_manual_families(local, required, exam)
+        new.extend(count_findings)
         states = {family['status'] for family in families}
         status = ('failed' if exam in prohibited_exams or 'failed' in states
                   else 'not_assessed' if 'not_assessed' in states else 'passed')
         missing = [family['family'] for family in families if family['reason'] == 'manual_output_missing']
         unmet = [family['family'] for family in families if family['status'] != 'passed']
-        impact = {'exam': exam, 'requirement': 'complete_protocol_compliant_manual_output_per_required_family',
+        impact = {'exam': exam, 'requirement': 'exactly_one_active_complete_compliant_manual_output_per_required_family',
                   'required_families': list(required), 'unmet_families': unmet,
                   'candidate_exams': inventory_exams,
                   'candidate_paths': [candidate['path'] for candidate in local]}
@@ -307,7 +395,7 @@ def assess_manual_pet(root, units, series, findings):
                                'Required manual dynamic PET reconstruction families are absent.',
                                **impact, missing_families=missing))
         for family in families:
-            if family['status'] == 'passed' or family['reason'] == 'manual_output_missing':
+            if family['status'] == 'passed' or family['reason'] in {'manual_output_missing', 'manual_output_multiple'}:
                 continue
             paths = [candidate['path'] for candidate in local
                      if family['family'] in candidate['families']
@@ -334,12 +422,8 @@ def assess_manual_pet(root, units, series, findings):
                                'Radiopharmaceutical metadata identify both FBB and PI2620 in one exam.',
                                tracer_names=tracer_names))
             assessment['exams'][-1]['status'] = 'failed'
-        elif (tracer == 'unknown' or tracer_basis not in {
-                'radiopharmaceutical_metadata', 'late_static_timing_heuristic'}) and status == 'passed':
-            new.append(finding('manual_pet_tracer_unavailable', 'not_assessed', exam,
-                               'Tracer metadata are unavailable; the FBB static requirement and PI2620 static prohibition cannot be resolved.',
-                               tracer_names=tracer_names, tracer_basis=tracer_basis))
-            assessment['exams'][-1]['status'] = 'not_assessed'
+        elif exam in tracer_unavailable:
+            assessment['exams'][-1]['status'] = 'failed'
     assessment['valid_manual_exams'] = sorted(item['exam'] for item in assessment['exams']
                                              if item['status'] == 'passed' and item['exam'] in manual_exams)
     states = {item['status'] for item in assessment['exams']}

@@ -46,6 +46,36 @@ def test_later_matching_repeat_suppresses_only_trailing_volume_count_finding():
     assert early[2]['status'] == 'failed'
 
 
+@pytest.mark.parametrize('shift', [(0, 0, 100), (40, 0, 0)])
+def test_nonlocalizer_repeat_with_different_physical_positions_does_not_replace_early_scan(shift):
+    early = checked(run())
+    records = run(volumes=4, number=17, time='120200')
+    for record in records:
+        record['ImagePositionPatient'] = [value + offset for value, offset
+                                          in zip(record['ImagePositionPatient'], shift)]
+    later = checked(records)
+    assert not codes(later)
+    suppress_repeated_early_terminations([early, later])
+    assert 'temporal_coverage_incomplete' in codes(early)
+    assert not early[2].get('informational_notes')
+
+
+@pytest.mark.parametrize('roundoff', ['uniform', 'alternating'])
+def test_nonlocalizer_repeat_position_matching_tolerates_roundoff_and_record_order(roundoff):
+    early = checked(run())
+    records = run(volumes=4, number=17, time='120200')
+    for record in records:
+        offsets = [.0005] * 3 if roundoff == 'uniform' else [
+            .0005 if record['InstanceNumber'] % 2 else -.0005, 0, 0]
+        record['ImagePositionPatient'] = [value + offset for value, offset
+                                          in zip(record['ImagePositionPatient'], offsets)]
+    later = checked(records[::-1])
+    assert not codes(later)
+    suppress_repeated_early_terminations([early, later])
+    assert not codes(early)
+    assert early[2]['informational_notes'][0]['code'] == 'early_termination_repeated'
+
+
 @pytest.mark.parametrize('changed,value', [
     ('ProtocolName', 'another protocol'), ('RepetitionTime', 2000), ('EchoTime', 35),
     ('PixelSpacing', [2, 2]), ('SeriesTime', '115900'), ('StudyInstanceUID', '1.2.4'),

@@ -1,4 +1,4 @@
-"""Generic tracer names need independent description and timing corroboration."""
+"""Corroborated FBB inference does not waive explicit tracer metadata."""
 from copy import deepcopy
 from datetime import datetime, timedelta
 
@@ -39,15 +39,21 @@ def all_records(state):
     return [record for _, records, _ in state.units for record in records]
 
 
-def test_5745_shape_resolves_generic_tracer_without_changing_metadata(tmp_path):
+def test_5745_shape_infers_fbb_but_requires_explicit_metadata(tmp_path):
     state, records, _ = late_case(tmp_path)
     before = deepcopy(records)
     findings, assessment = assess(state)
-    assert findings == [] and assessment['status'] == 'passed'
+    assert codes(findings) == {'manual_pet_tracer_unavailable'}
+    assert len(findings) == 1 and findings[0].severity == 'error'
+    assert findings[0].details == {'tracer_names': ['Other'],
+                                 'tracer_basis': 'late_static_timing_heuristic', 'inferred_tracer': 'fbb'}
+    assert assessment['status'] == 'failed' and assessment['valid_manual_exams'] == []
     exam = assessment['exams'][0]
     assert exam['tracer'] == 'fbb' and exam['tracer_names'] == ['Other']
     assert exam['tracer_basis'] == 'late_static_timing_heuristic'
     assert {family['family'] for family in exam['families']} == {'i3_dynamic', 'scan_dynamic', 'static'}
+    assert {family['status'] for family in exam['families']} == {'passed'}
+    assert exam['status'] == 'failed' and findings[0].path == exam['exam']
     proof = exam['tracer_inference']['supporting_static_series'][0]
     assert proof['calculated_static_start_after_injection_s'] == 5416
     assert proof['entered_delay_s'] == 1500 and proof['clock_residual_s'] == pytest.approx(.596668)
@@ -63,11 +69,12 @@ def test_timing_window_is_inclusive_and_does_not_infer_pi_outside_it(tmp_path, e
     assert bool(proof) is accepted
     findings, assessment = assess(state)
     assert assessment['exams'][0]['tracer'] == 'fbb'  # Outside: existing weaker description inference.
+    assert next(f for f in findings if f.code == 'manual_pet_tracer_unavailable').severity == 'error'
+    assert assessment['status'] == 'failed'
     if accepted:
-        assert 'manual_pet_tracer_unavailable' not in codes(findings)
+        assert assessment['exams'][0]['tracer_basis'] == 'late_static_timing_heuristic'
     else:
         assert assessment['exams'][0]['tracer_basis'] == 'late_interval_description'
-        assert 'manual_pet_tracer_unavailable' in codes(findings)
 
 
 @pytest.mark.parametrize('problem', ['missing_injection', 'bad_injection', 'missing_scan', 'bad_scan',
@@ -168,6 +175,7 @@ def test_inference_still_reports_each_missing_dynamic_family(tmp_path, families,
     assert assessment['exams'][0]['tracer_basis'] == 'late_static_timing_heuristic'
     absent = next(f for f in findings if f.code == 'manual_pet_reconstruction_missing')
     assert absent.details['missing_families'] == missing
+    assert next(f for f in findings if f.code == 'manual_pet_tracer_unavailable').severity == 'error'
     assert assessment['status'] == 'failed'
 
 

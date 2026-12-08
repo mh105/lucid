@@ -24,7 +24,7 @@ HOUSEKEEPING = {'.ds_store', 'thumbs.db', '.directory'}
 EXAM_NAME = re.compile(r'^(?:\d+_\d{8}|Exam\d+)$', re.IGNORECASE)
 SERIES_NAME = re.compile(r'^\d{1,5}$')
 DATED_SUBJECT_NAME = re.compile(r'^\d{2}-\d{2}-\d{2}\.\d+_')
-SERVER_IGNORED_EXAM_FOLDERS = {'mri'}
+SERVER_IGNORED_EXAM_FOLDERS = {'mri', 'old'}
 NESTED_ACQUISITION_NAME = re.compile(r'^\d{1,5}_.+$')
 
 
@@ -106,7 +106,7 @@ def discover_units(root, layout='auto'):
     ``exam`` identifies an enclosing local exam; ``standalone`` indicates that the
     supplied path itself is one series and cannot prove session-level coverage.
     No directories outside ``root`` are inventoried.
-    Server processing folders named ``mri`` directly under a dated subject are ignored.
+    Server processing folders named ``mri`` or ``old`` directly under a dated subject are ignored.
     """
     root = Path(root).expanduser().absolute()
     if layout not in {'auto', 'server', 'flywheel'}:
