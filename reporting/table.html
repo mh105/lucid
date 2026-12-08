@@ -157,12 +157,13 @@ function evidence(row){
   return details;
 }
 function subjectDetails(subject){
+  const subjectLabel=subject.year?subject.year+'/'+subject.dated_subject:subject.dated_subject;
   const tr=document.createElement('tr');tr.className='subject-details';tr.id='subject-details-'+subject._index;tr.dataset.subjectId=subject.subject_id;
   const cell=appendCell(tr,'');cell.colSpan=6;
-  const heading=document.createElement('p');heading.className='expanded-heading';heading.textContent='All findings for '+subject.dated_subject+' · '+count(subject.impacted_sequences)+' impacted sequence folder(s) · '+count(subject.finding_count)+' finding record(s)';cell.appendChild(heading);
+  const heading=document.createElement('p');heading.className='expanded-heading';heading.textContent='All findings for '+subjectLabel+' · '+count(subject.impacted_sequences)+' impacted sequence folder(s) · '+count(subject.finding_count)+' finding record(s)';cell.appendChild(heading);
   const scroll=document.createElement('div');scroll.className='finding-scroll';cell.appendChild(scroll);
   const table=document.createElement('table');table.className='finding-table';scroll.appendChild(table);
-  const caption=document.createElement('caption');caption.textContent='All findings for '+subject.dated_subject;table.appendChild(caption);
+  const caption=document.createElement('caption');caption.textContent='All findings for '+subjectLabel;table.appendChild(caption);
   const columns=[['Sequence description','25%'],['Exam','11%'],['Series','6%'],['Finding','31%'],['Severity','8%'],['File','10%'],['Evidence','9%']];
   const colgroup=document.createElement('colgroup'),thead=document.createElement('thead'),head=document.createElement('tr');
   for(const [label,width] of columns){const col=document.createElement('col');col.style.width=width;colgroup.appendChild(col);const th=document.createElement('th');th.scope='col';th.textContent=label;head.appendChild(th);}
@@ -178,19 +179,20 @@ function subjectDetails(subject){
 function renderSubjects(){
   const body=element('findings-body'),fragment=document.createDocumentFragment();
   for(const subject of filtered){
+    const subjectLabel=subject.year?subject.year+'/'+subject.dated_subject:subject.dated_subject;
     const tr=document.createElement('tr');tr.className='subject-row'+(done.has(subject.subject_id)?' is-done':'');tr.dataset.subjectId=subject.subject_id;
-    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=done.has(subject.subject_id);checkbox.setAttribute('aria-label','Mark '+subject.dated_subject+' as done');appendCell(tr,'','done-cell').appendChild(checkbox);
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=done.has(subject.subject_id);checkbox.setAttribute('aria-label','Mark '+subjectLabel+' as done');appendCell(tr,'','done-cell').appendChild(checkbox);
     checkbox.addEventListener('change',()=>{
       if(checkbox.checked)done.add(subject.subject_id);else done.delete(subject.subject_id);
       tr.classList.toggle('is-done',checkbox.checked);
       try{localStorage.setItem(doneStorageKey,JSON.stringify([...done]));}
       catch{element('completion-note').textContent=doneStorageUnavailable;}
     });
-    appendCell(tr,subject.dated_subject,'mono');appendCell(tr,count(subject.impacted_sequences),'sequence-count');appendCell(tr,count(subject.finding_count));
+    appendCell(tr,subjectLabel,'mono');appendCell(tr,count(subject.impacted_sequences),'sequence-count');appendCell(tr,count(subject.finding_count));
     const summary=appendCell(tr,''),chips=document.createElement('div');chips.className='severity-summary';summary.appendChild(chips);
     for(const severity of Object.keys(subject.finding_counts).sort((a,b)=>(SEVERITY[a]??99)-(SEVERITY[b]??99)))if(subject.finding_counts[severity])chips.appendChild(badge(severity,count(subject.finding_counts[severity])+' '+severity.replaceAll('_',' ')));
     const button=document.createElement('button');button.type='button';button.setAttribute('aria-controls','subject-details-'+subject._index);appendCell(tr,'').appendChild(button);
-    const syncButton=()=>{const open=expanded.has(subject.subject_id);button.textContent=open?'Collapse':'Expand';button.setAttribute('aria-label',(open?'Collapse ':'Expand ')+subject.dated_subject);button.setAttribute('aria-expanded',String(open));};syncButton();
+    const syncButton=()=>{const open=expanded.has(subject.subject_id);button.textContent=open?'Collapse':'Expand';button.setAttribute('aria-label',(open?'Collapse ':'Expand ')+subjectLabel);button.setAttribute('aria-expanded',String(open));};syncButton();
     button.addEventListener('click',()=>{if(expanded.has(subject.subject_id)){expanded.delete(subject.subject_id);element('subject-details-'+subject._index).remove();}else{expanded.add(subject.subject_id);tr.after(subjectDetails(subject));}syncButton();});
     fragment.appendChild(tr);if(expanded.has(subject.subject_id))fragment.appendChild(subjectDetails(subject));
   }

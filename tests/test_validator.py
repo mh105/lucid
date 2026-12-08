@@ -39,6 +39,21 @@ def test_complete_server_series_passes(tmp_path):
     assert report['series'][0]['numbering']['terminal_image_present'] is True
 
 
+def test_subject_processing_copy_does_not_change_validation(tmp_path):
+    subject = tmp_path / '25-03-07.1_3T1'
+    source = subject / '7021_03072025' / '007'
+    series(source)
+    before = validate_exam(subject, layout='server')
+    shutil.copytree(source, subject / 'mri' / 'copied_series')
+    (subject / 'mri' / 'testing.data').write_bytes(b'not a DICOM')
+    after = validate_exam(subject, layout='server')
+    for key in ('counts', 'status', 'findings', 'series', 'manual_pet_assessment', 'exam_count_assessment'):
+        assert after[key] == before[key]
+    assert after['counts']['dicom_files_checked'] == 2
+    assert 'duplicate_sop_instance' not in codes(after)
+    assert 'unsupported_file' not in codes(after)
+
+
 def test_terminal_image_present_with_gaps_is_an_error(tmp_path):
     series(tmp_path / '007', instances=(1, 3), expected=3)
     report = validate_exam(tmp_path, layout='server')

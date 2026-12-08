@@ -72,6 +72,9 @@ def static_records(description='STATIC 90-110 MIN'):
     records = protocol_records('i3_dynamic', frames=1)
     for record in records:
         del record['NumberOfTimeSlices']
+        record['RadiopharmaceuticalInformationSequence'][0].update(
+            RadiopharmaceuticalStartTime='110100.00',
+            RadiopharmaceuticalStartDateTime='20260415110100.00')
         record.update(SeriesDescription=description, SeriesType=['STATIC', 'IMAGE'],
                       ActualFrameDuration=1200000, GE_pet_frame_duration_s=1200,
                       GE_pet_acquisition_delay_s=1200.25,
@@ -162,8 +165,15 @@ def test_static_mixed_present_and_missing_volume_declarations_remain_visible():
     assert checks['static_volume_count']['unassessed_images'] == 1
 
 
-@pytest.mark.parametrize('key', ['GE_pet_acquisition_delay_s', 'GE_pet_acquisition_start', 'GE_pet_scan_datetime'])
-@pytest.mark.parametrize('value', [None, 'unreadable', 'missing'])
+@pytest.mark.parametrize('key,value', [
+    (key, value)
+    for key in ['GE_pet_acquisition_delay_s', 'GE_pet_acquisition_start', 'GE_pet_scan_datetime']
+    for value in [None, 'unreadable', 'missing']
+] + [
+    (key, value)
+    for key in ['GE_pet_acquisition_start', 'GE_pet_scan_datetime']
+    for value in ['202604151101', '2026041511', '20260415110100.']
+])
 def test_static_delay_needs_readable_delay_and_both_source_timestamps(key, value):
     records = static_records()
     if value == 'missing':
@@ -176,17 +186,20 @@ def test_static_delay_needs_readable_delay_and_both_source_timestamps(key, value
     assert checks['pre_frame_delay']['unassessed_images'] == 1
 
 
-@pytest.mark.parametrize('scan,start,delay', [
-    ('20260415235900.125', '20260416001900.375', 1200.25),
-    ('20260415121200.125-0700', '20260415133200.375-0600', 1200.25),
-    ('20260415121200.125', '20260415123200.375', 1199.25),
-    ('20260415121200.125', '20260415123200.375', 1201.25),
+@pytest.mark.parametrize('injection,scan,start,delay', [
+    ('20260415224900', '20260415235900.125', '20260416001900.375', 1200.25),
+    ('20260415110100-0700', '20260415121200.125-0700', '20260415133200.375-0600', 1200.25),
+    ('20260415110100', '20260415121200.125', '20260415123200.375', 1199.25),
+    ('20260415110100', '20260415121200.125', '20260415123200.375', 1201.25),
 ])
-def test_static_delay_handles_midnight_offsets_and_one_second_tolerance(scan, start, delay):
+def test_static_delay_handles_midnight_offsets_and_one_second_tolerance(injection, scan, start, delay):
     records = static_records()
     for record in records:
         record.update(GE_pet_scan_datetime=scan, GE_pet_acquisition_start=start,
                       GE_pet_acquisition_delay_s=delay)
+        record['RadiopharmaceuticalInformationSequence'][0].update(
+            RadiopharmaceuticalStartDateTime=injection,
+            RadiopharmaceuticalStartTime=injection[8:14])
     findings, assessment, checks = assess(records)
     assert findings == [] and assessment['status'] == 'passed'
     assert checks['pre_frame_delay']['status'] == 'passed'
@@ -200,17 +213,30 @@ def test_static_delay_mixed_timezone_evidence_is_unassessed():
     assert checks['pre_frame_delay']['unassessed_images'] == 1
 
 
-@pytest.mark.parametrize('delay,status', [(1020, 'passed'), (1380, 'passed'),
-                                        (1019, 'failed'), (1381, 'failed'),
-                                        (0, 'failed'), (-1, 'failed')])
-def test_static_delay_is_twenty_minutes_plus_or_minus_three_inclusive(delay, status):
+@pytest.mark.parametrize('source_seconds,delay,status', [
+    (70 * 60, 20 * 60, 'passed'),
+    (90 * 60, 0, 'passed'),
+    (70 * 60, 0, 'failed'),
+    (40 * 60, 50 * 60, 'passed'),
+    (30 * 60, 50 * 60, 'failed'),
+    (70 * 60, 20 * 60 - .001, 'failed'),
+    (70 * 60, 20 * 60 + .001, 'passed'),
+    (80 * 60, 10 * 60, 'passed'),
+    (90 * 60, 60 * 60, 'passed'),
+    (100 * 60, -1, 'failed'),
+])
+def test_static_delay_targets_at_least_ninety_minutes_after_injection(source_seconds, delay, status):
     records = static_records()
-    scan = datetime(2026, 4, 15, 12, 12, 0, 125000)
+    scan = datetime(2026, 4, 15, 12, 12)
+    injection = scan - timedelta(seconds=source_seconds)
     targets = records if status == 'passed' else records[-1:]
     for record in targets:
         record.update(GE_pet_acquisition_delay_s=delay,
                       GE_pet_scan_datetime=scan.strftime('%Y%m%d%H%M%S.%f'),
                       GE_pet_acquisition_start=(scan + timedelta(seconds=delay)).strftime('%Y%m%d%H%M%S.%f'))
+        record['RadiopharmaceuticalInformationSequence'][0].update(
+            RadiopharmaceuticalStartDateTime=injection.strftime('%Y%m%d%H%M%S.%f'),
+            RadiopharmaceuticalStartTime=injection.strftime('%H%M%S.%f'))
     findings, assessment, checks = assess(records)
     assert assessment['status'] == status
     if status == 'passed':
@@ -220,6 +246,73 @@ def test_static_delay_is_twenty_minutes_plus_or_minus_three_inclusive(delay, sta
             ('pet_reconstruction_protocol_mismatch', 'error')]
         assert [item['id'] for item in findings[0].details['checks']] == ['pre_frame_delay']
         assert checks['pre_frame_delay']['mismatching_images'] == 1
+
+
+@pytest.mark.parametrize('delay', [900, 1500, 3000])
+def test_static_post_injection_window_still_requires_clock_agreement(delay):
+    records = static_records()
+    scan = datetime(2026, 4, 15, 12, 12)
+    for record in records:
+        record.update(GE_pet_acquisition_delay_s=delay,
+                      GE_pet_scan_datetime=scan.strftime('%Y%m%d%H%M%S'),
+                      GE_pet_acquisition_start=(scan + timedelta(seconds=delay + 2)).strftime('%Y%m%d%H%M%S'))
+        record['RadiopharmaceuticalInformationSequence'][0].update(
+            RadiopharmaceuticalStartDateTime='20260415104200',
+            RadiopharmaceuticalStartTime='104200')
+    findings, _, checks = assess(records)
+    assert checks['pre_frame_delay']['status'] == 'failed'
+    assert [item['id'] for item in findings[0].details['checks']] == ['pre_frame_delay']
+
+
+def test_static_injection_time_on_each_image_changes_the_timing_assessment():
+    records = static_records()
+    records[-1]['RadiopharmaceuticalInformationSequence'][0].update(
+        RadiopharmaceuticalStartDateTime='20260415110300',
+        RadiopharmaceuticalStartTime='110300')
+    findings, _, checks = assess(records)
+    assert [(item.code, item.severity) for item in findings] == [
+        ('pet_reconstruction_protocol_mismatch', 'error')]
+    assert checks['pre_frame_delay']['mismatching_images'] == 1
+    assert checks['pre_frame_delay']['matching_images'] == 88
+
+
+@pytest.mark.parametrize('injection', [None, '', 'unreadable', 'missing', '202604151101', '2026041511'])
+def test_static_delay_needs_a_readable_dated_injection_anchor(injection):
+    records = static_records()
+    item = records[-1]['RadiopharmaceuticalInformationSequence'][0]
+    if injection == 'missing':
+        del item['RadiopharmaceuticalStartDateTime']
+    else:
+        item['RadiopharmaceuticalStartDateTime'] = injection
+    findings, _, checks = assess(records)
+    assert any(item.code == 'pet_reconstruction_protocol_unavailable' for item in findings)
+    assert checks['pre_frame_delay']['unassessed_images'] == 1
+    assert checks['pre_frame_delay']['matching_images'] == 88
+
+
+def test_static_delay_cannot_choose_between_distinct_recorded_injections():
+    records = static_records()
+    records[-1]['RadiopharmaceuticalInformationSequence'].append({
+        'RadiopharmaceuticalStartDateTime': '20260415110300',
+        'RadiopharmaceuticalStartTime': '110300'})
+    findings, assessment, checks = assess(records)
+    assert assessment['status'] == 'not_assessed'
+    assert [item.code for item in findings] == ['pet_reconstruction_protocol_unavailable']
+    assert checks['pre_frame_delay']['unassessed_images'] == 1
+
+
+def test_static_delay_accepts_repeated_unambiguous_injection_timestamp():
+    records = static_records()
+    records[-1]['RadiopharmaceuticalInformationSequence'] *= 2
+    assert assess(records)[0] == []
+
+
+def test_static_delay_cannot_mix_aware_injection_and_naive_source_clocks():
+    records = static_records()
+    records[-1]['RadiopharmaceuticalInformationSequence'][0]['RadiopharmaceuticalStartDateTime'] += '-0700'
+    findings, _, checks = assess(records)
+    assert [item.code for item in findings] == ['pet_reconstruction_protocol_unavailable']
+    assert checks['pre_frame_delay']['unassessed_images'] == 1
 
 
 @pytest.mark.parametrize('missing', ['ActualFrameDuration', 'GE_pet_frame_duration_s'])
@@ -453,7 +546,8 @@ def test_vpfxs_alias_keeps_missing_injection_fields_and_other_protocol_findings(
         ('pet_reconstruction_protocol_unavailable', 'not_assessed')]
     assert {item['id'] for item in findings[0].details['checks']} == {
         'injection_start_time_present', 'injection_start_datetime_present', 'subsets'}
-    assert [item['id'] for item in findings[1].details['checks']] == ['z_filter']
+    expected_unassessed = {'z_filter', 'pre_frame_delay'} if family == 'static' else {'z_filter'}
+    assert {item['id'] for item in findings[1].details['checks']} == expected_unassessed
     assert checks['reconstruction_method']['status'] == 'passed'
 
 
@@ -511,6 +605,35 @@ def test_wrong_prescriptions_are_one_aggregated_protocol_error(key, value, check
     assert assessment['status'] == 'failed'
     assert checks[check]['status'] == 'failed'
     assert [item.code for item in findings] == ['pet_reconstruction_protocol_mismatch']
+
+
+@pytest.mark.parametrize('family', ['scan_dynamic', 'i3_dynamic'])
+@pytest.mark.parametrize('tracer', ['FBB', 'PI'])
+@pytest.mark.parametrize('delay,status', [(0, 'passed'), (1, 'failed'), (300, 'failed'),
+                                       ('missing', 'not_assessed')])
+def test_both_dynamic_families_require_zero_delay_for_both_tracers(family, tracer, delay, status):
+    records = protocol_records(family, frames=1)
+    for record in records:
+        record['PatientName'] = f'{tracer}^1234'
+        record['RadiopharmaceuticalInformationSequence'][0]['Radiopharmaceutical'] = (
+            'Florbetaben' if tracer == 'FBB' else '[18F]PI-2620')
+    if delay == 'missing':
+        del records[-1]['GE_pet_acquisition_delay_s']
+    else:
+        records[-1]['GE_pet_acquisition_delay_s'] = delay
+    findings, assessment, checks = assess(records)
+    assert assessment['status'] == checks['pre_frame_delay']['status'] == status
+    if status == 'passed':
+        assert findings == []
+        assert checks['pre_frame_delay']['matching_images'] == 89
+    else:
+        severity = 'error' if status == 'failed' else 'not_assessed'
+        code = 'pet_reconstruction_protocol_mismatch' if status == 'failed' else 'pet_reconstruction_protocol_unavailable'
+        assert [(item.code, item.severity) for item in findings] == [(code, severity)]
+        assert [item['id'] for item in findings[0].details['checks']] == ['pre_frame_delay']
+        assert checks['pre_frame_delay']['matching_images'] == 88
+        count = 'mismatching_images' if status == 'failed' else 'unassessed_images'
+        assert checks['pre_frame_delay'][count] == 1
 
 
 @pytest.mark.parametrize('flag,check', [('ATTN', 'measured_attenuation'), ('DCAL', 'activity_calibration'),

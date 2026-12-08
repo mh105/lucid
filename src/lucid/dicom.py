@@ -32,13 +32,13 @@ FIELDS = (
     'ImageOrientationPatient', 'PixelSpacing', 'SliceThickness',
     'SpacingBetweenSlices', 'NumberOfFrames', 'NumberOfSlices',
     'NumberOfTimeSlices', 'ImagesInAcquisition', 'AcquisitionNumber',
-    'EchoNumbers', 'EchoTime', 'RepetitionTime', 'FlipAngle', 'InPlanePhaseEncodingDirection',
+    'EchoNumbers', 'EchoTime', 'RepetitionTime', 'InversionTime', 'FlipAngle', 'InPlanePhaseEncodingDirection',
     'TemporalPositionIdentifier',
-    'NumberOfTemporalPositions', 'MRAcquisitionType', 'ImageType', 'PhotometricInterpretation',
+    'NumberOfTemporalPositions', 'CardiacNumberOfImages', 'MRAcquisitionType', 'ImageType', 'PhotometricInterpretation',
     'PixelRepresentation', 'BitsAllocated', 'BitsStored', 'HighBit',
     'SamplesPerPixel', 'RescaleSlope', 'RescaleIntercept', 'RescaleType',
     'Units', 'DiffusionBValue', 'AcquisitionTime', 'ContentTime', 'AcquisitionDateTime',
-    'ProtocolName', 'SequenceName', 'SeriesDate', 'SeriesTime', 'AcquisitionDate',
+    'ProtocolName', 'SequenceName', 'ScanOptions', 'ReceiveCoilName', 'SeriesDate', 'SeriesTime', 'AcquisitionDate',
     'RectilinearPhaseEncodeReordering', 'ParallelReductionFactorOutOfPlane',
     'SeriesType', 'ImageIndex', 'NumberOfRRIntervals', 'NumberOfTimeSlots', 'FrameReferenceTime',
     'ConcatenationUID', 'InConcatenationNumber', 'Manufacturer', 'SoftwareVersions',
@@ -321,12 +321,15 @@ def _private_metadata(ds, record, metadata_cache=None):
     # GE complex-image components, diffusion prescriptions and ASL output passes.
     # Tag meanings follow dcm2niix console/nii_dicom.cpp and GE/README.md.
     for creator, group, fields in (
-        ('GEMS_ACQU_01', 0x19, {'GE_diffusion_b0_volumes': 0x10DF, 'GE_diffusion_directions': 0x10E0}),
+        ('GEMS_ACQU_01', 0x19, {'GE_diffusion_b0_volumes': 0x10DF, 'GE_diffusion_directions': 0x10E0,
+                               'GE_cardiac_phase': 0x10D7, 'GE_pulse_sequence': 0x109C,
+                               'GE_CV4': 0x10AB, 'GE_CV5': 0x10AC,
+                               'GE_CV6': 0x10AD, 'GE_CV7': 0x10AE}),
         ('GEMS_RELA_01', 0x21, {'GE_diffusion_type': 0x105A}),
         ('GEMS_SERS_01', 0x25, {'GE_number_of_acquisitions': 0x1011}),
         ('GEMS_PARM_01', 0x43, {'GE_complex_component': 0x102F,
                                'GE_vas_collapse': 0x1030, 'GE_asl_technique': 0x10A3,
-                               'GE_asl_technique_description': 0x10A4}),
+                               'GE_asl_technique_description': 0x10A4, 'GE_label_duration_ms': 0x10A5}),
     ):
         if value((group, 0x10)) == creator:
             for name, element in fields.items():
@@ -386,7 +389,7 @@ def inspect_dicom(path, display_path=None, *, metadata_cache=None):
                                                 tag=str(tag), declared_bytes=element.length,
                                                 available_bytes=max(0, before.st_size - element.value_tell)))
             if metadata_cache is None:
-                record.update({field: _json_value(metadata_value(ds, tag) if tag == 0x00181020 else ds[tag].value)
+                record.update({field: _json_value(metadata_value(ds, tag) if tag in (0x00181020, 0x0008103E) else ds[tag].value)
                                for field, tag in FIELD_TAGS if tag in ds._dict})
             else:
                 record.update(metadata_cache.fields(ds, FIELD_TAGS, _json_value))

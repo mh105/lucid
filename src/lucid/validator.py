@@ -13,6 +13,8 @@ import time
 from . import __version__
 from .models import finding
 from .exam_rules import suppress_repeated_early_terminations
+from .mr_reformats import assess_mr_reformats
+from .derived_mr import is_mip_projection
 from .policy import (SERVER_REPLAY_SERIES, completeness_allowlist,
                      completeness_exemption, replay_exemption)
 
@@ -33,6 +35,130 @@ def _values(records, field):
     return list(values.values())
 
 
+def _inside(path, folder):
+    return str(path).startswith(str(folder).rstrip('/') + '/')
+
+
+def consolidate_nested_duplicates(findings, folder_counts):
+    """Keep identical nested-copy evidence on its structural finding.
+
+    ``folder_counts`` contains all DICOM objects in each discovered unit. Unknown
+    counts cannot establish that an entire repeated series is only a copy.
+    """
+    result, structures = [], {}
+    for item in findings:
+        if item.code != 'nested_series_folder':
+            result.append(item)
+            continue
+        if item.path not in structures:
+            structures[item.path] = finding(item.code, item.severity, item.path,
+                                             item.message, **item.details)
+            result.append(structures[item.path])
+        target = structures[item.path]
+        target.details['nested_paths'] = sorted(set(target.details.get('nested_paths', []))
+                                                | set(item.details.get('nested_paths', [])))
+    if not structures:
+        return result
+    all_nested = [path for item in structures.values() for path in item.details['nested_paths']]
+    conflicts = {item.details.get('sop_instance_uid') for item in findings
+                 if item.code == 'conflicting_sop_pixels'}
+    owners, covered = {}, defaultdict(lambda: defaultdict(set))
+    for item in result:
+        if (item.code != 'duplicate_sop_instance' or item.severity != 'review'
+                or item.details.get('byte_identical') is not True
+                or item.details.get('sop_instance_uid') in conflicts):
+            continue
+        files = item.details.get('files', [])
+        if len(files) < 2 or any(not isinstance(path, str) for path in files) or len(set(files)) != len(files):
+            continue
+        candidates = []
+        for target in structures.values():
+            roots = [next((root for root in target.details['nested_paths'] if _inside(path, root)), None)
+                     for path in files]
+            outside = [path for path, root in zip(files, roots) if root is None]
+            nested_roots = [root for root in roots if root is not None]
+            if (len(outside) == 1 and len(set(nested_roots)) == len(files) - 1
+                    and not any(_inside(outside[0], root) for root in all_nested)):
+                candidates.append(target)
+        if not candidates:
+            continue
+        target = max(candidates, key=lambda value: len(value.path))
+        owners[id(item)] = target
+        for path in files:
+            folders = [folder for folder in folder_counts if _inside(path, folder)]
+            if folders:
+                covered[target.path][max(folders, key=len)].add(item.details['sop_instance_uid'])
+    for item in result:
+        if item.code != 'duplicate_series_number' or item.severity != 'review':
+            continue
+        folders = item.details.get('folders', [])
+        if len(item.details.get('series_instance_uids', [])) != 1 or len(folders) < 2:
+            continue
+        for target in structures.values():
+            counts = covered[target.path]
+            outside = [folder for folder in folders if not any(
+                folder == root or _inside(folder, root) for root in target.details['nested_paths'])]
+            if (len(outside) == 1 and not any(outside[0] == root or _inside(outside[0], root)
+                                              for root in all_nested)
+                    and len({frozenset(counts[folder]) for folder in folders}) == 1
+                    and all(folder_counts.get(folder, 0) > 0 and len(counts[folder]) == folder_counts[folder]
+                            for folder in folders)):
+                owners[id(item)] = target
+                break
+    kept = []
+    for item in result:
+        target = owners.get(id(item))
+        if target is None:
+            kept.append(item)
+            continue
+        counts = target.details.setdefault('consolidated_duplicate_counts', {})
+        counts[item.code] = counts.get(item.code, 0) + 1
+        target.details.setdefault('consolidated_duplicate_findings', []).append(item.to_dict())
+    return kept
+
+
+def _nested_header_findings(units, existing):
+    """Different series in real child directories can establish an unlabeled boundary."""
+    from .inputs import _exam_for, nested_series_finding
+
+    groups = defaultdict(list)
+    paths = {Path(unit.path): records for unit, records, _ in units}
+    standalone = [path for path, records in paths.items() if records
+                  and path.name.lower() != 'acquisitions'
+                  and any(child != path and child.is_relative_to(path) for child in paths)
+                  and not any(child.is_relative_to(path / 'acquisitions') for child in paths)]
+    for unit, records, _ in units:
+        unit_path = Path(unit.path)
+        ancestors = [path for path in (unit_path, *unit_path.parents)
+                     if path.parent.name.lower() == 'acquisitions']
+        detached = [path for path in standalone if unit_path == path or unit_path.is_relative_to(path)]
+        parent = ancestors[-1] if ancestors else min(detached, key=lambda path: len(path.parts)) if detached else unit_path
+        groups[parent].extend(records)
+    found = []
+    for parent, records in groups.items():
+        if parent.name.lower() == 'acquisitions':
+            continue
+        if any(item.code == 'nested_series_folder' and item.path == str(parent) for item in existing):
+            continue
+        by_folder = defaultdict(set)
+        for record in records:
+            # ZIP member directories are storage paths, not filesystem acquisitions.
+            source = Path(record['path'].split('!', 1)[0])
+            if record.get('SeriesInstanceUID'):
+                folder = source.parent
+                if folder.is_relative_to(parent) and all(part.lower() in {'files', 'dicom'}
+                                                         for part in folder.relative_to(parent).parts):
+                    folder = parent
+                by_folder[folder].add(record['SeriesInstanceUID'])
+        if not by_folder or len(set().union(*by_folder.values())) < 2:
+            continue
+        nested = [folder for folder, uids in by_folder.items()
+                  if folder != parent and len(uids) == 1 and uids != by_folder.get(parent)]
+        if nested:
+            found.append(nested_series_finding(parent, nested, _exam_for(parent)))
+    return found
+
+
 def _series_checks(records, path, allowlist):
     from .completeness import check_completeness
 
@@ -48,7 +174,7 @@ def _series_checks(records, path, allowlist):
     for field in ("Rows", "Columns", "PixelSpacing", "BitsAllocated", "SamplesPerPixel",
                   "PhotometricInterpretation", "PixelRepresentation"):
         values = _values(images, field)
-        if len(values) > 1:
+        if len(values) > 1 and not (field == "PixelSpacing" and is_mip_projection(images)):
             findings.append(finding("varying_image_geometry", "review", path,
                                     f"{field} varies within the series; check sequence expectations.",
                                     field=field, values=values))
@@ -76,7 +202,8 @@ def _series_checks(records, path, allowlist):
 def _exam_checks(units, layout, allowlist, input_findings=()):
     from .pet_protocol import check_pet_protocol
 
-    findings, summaries = [], []
+    findings = _nested_header_findings(units, input_findings) if layout == 'flywheel' else []
+    summaries = []
     exams = defaultdict(list)
     sop_uids = defaultdict(list)
     for unit, records, materialized in units:
@@ -139,6 +266,7 @@ def _exam_checks(units, layout, allowlist, input_findings=()):
                 protocol_findings, protocols[key] = check_pet_protocol(group, path)
                 series_findings.extend(protocol_findings)
             checked[key] = (group, series_findings, numbering)
+        assess_mr_reformats(list(checked.values()), [*input_findings, *findings])
         suppress_repeated_early_terminations(list(checked.values()), [*input_findings, *findings])
         for (study_uid, series_uid), (group, series_findings, numbering) in checked.items():
             path = group[0].get("unit_path", exam)
@@ -270,6 +398,8 @@ def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_c
                 progress({"event": "unit_completed", **unit_summaries[-1], "index": index, "total": len(units)})
     exam_findings, series = _exam_checks(results, selected_layout, allowlist, findings)
     findings.extend(exam_findings)
+    findings = consolidate_nested_duplicates(findings, {str(unit.path): len(records)
+                                                       for unit, records, _ in results})
     from .manual_pet import assess_manual_pet
     manual_findings, manual_assessment = assess_manual_pet(root, results, series, findings)
     findings.extend(manual_findings)
@@ -301,7 +431,7 @@ def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_c
             and note.get("details", {}).get("interleaved_terminal_volume")
             for note in s["numbering"].get("informational_notes", [])) for s in series)
     counts["findings"] = len(findings)
-    return {"schema_version": "1.0", "lucid_version": __version__, "input": str(root),
+    report = {"schema_version": "1.0", "lucid_version": __version__, "input": str(root),
             "layout": selected_layout, "status": _status(findings), "run_status": "completed",
             "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
             "elapsed_seconds": round(time.monotonic() - clock, 3),
@@ -318,3 +448,8 @@ def validate_exam(path, *, layout="auto", temp_dir=None, progress=None, ignore_c
             "manual_pet_assessment": manual_assessment,
             "exam_count_assessment": exam_count_assessment,
             "findings": [f.to_dict() for f in findings]}
+    from .cohort import assess_duplicate_exams, apply_duplicate_exam_assessment
+    assessment = assess_duplicate_exams([report])
+    report = apply_duplicate_exam_assessment(report, assessment)
+    report["cohort_assessment"] = assessment
+    return report

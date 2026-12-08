@@ -23,6 +23,9 @@ SIDECAR_SUFFIXES = {'.txt', '.csv', '.tsv', '.xml', '.log', '.pdf', '.png',
 HOUSEKEEPING = {'.ds_store', 'thumbs.db', '.directory'}
 EXAM_NAME = re.compile(r'^(?:\d+_\d{8}|Exam\d+)$', re.IGNORECASE)
 SERIES_NAME = re.compile(r'^\d{1,5}$')
+DATED_SUBJECT_NAME = re.compile(r'^\d{2}-\d{2}-\d{2}\.\d+_')
+SERVER_IGNORED_EXAM_FOLDERS = {'mri'}
+NESTED_ACQUISITION_NAME = re.compile(r'^\d{1,5}_.+$')
 
 
 @dataclass
@@ -79,17 +82,36 @@ def _source_mode(path):
         return None
 
 
+def _ignored_server_folder(path, layout):
+    return (layout != 'flywheel' and path.name.lower() in SERVER_IGNORED_EXAM_FOLDERS
+            and bool(DATED_SUBJECT_NAME.match(path.parent.name)))
+
+
+def nested_series_finding(parent, nested_paths, exam):
+    return finding('nested_series_folder', 'error', parent,
+                   'A sequence/acquisition folder contains nested sequence/acquisition folders.',
+                   nested_paths=sorted({str(path) for path in nested_paths}), exam=str(exam))
+
+
+def _nested_boundary(path, layout):
+    if layout == 'flywheel':
+        return (path.parent.name.lower() == 'acquisitions'
+                or bool(NESTED_ACQUISITION_NAME.fullmatch(path.name)))
+    return bool(SERIES_NAME.fullmatch(path.name))
+
+
 def discover_units(root, layout='auto'):
     """Return the detected layout, acquisition/series folders, and traversal findings.
 
     ``exam`` identifies an enclosing local exam; ``standalone`` indicates that the
     supplied path itself is one series and cannot prove session-level coverage.
     No directories outside ``root`` are inventoried.
+    Server processing folders named ``mri`` directly under a dated subject are ignored.
     """
     root = Path(root).expanduser().absolute()
     if layout not in {'auto', 'server', 'flywheel'}:
         raise ValueError('layout must be auto, server, or flywheel')
-    findings, units = [], []
+    findings, units, nested = [], [], {}
     inferred_flywheel = 'acquisitions' in {p.name.lower() for p in (root, *root.parents)}
     if root.is_symlink():
         findings.append(finding('symlink_not_followed', 'not_assessed', root,
@@ -100,7 +122,7 @@ def discover_units(root, layout='auto'):
                                 'The input must be a readable local directory.'))
         return ('server' if layout == 'auto' else layout), units, findings
 
-    def walk(directory):
+    def walk(directory, enclosing_series=None):
         nonlocal inferred_flywheel
         if directory != root and os.path.islink(directory):
             findings.append(finding('symlink_not_followed', 'not_assessed', directory,
@@ -122,7 +144,8 @@ def discover_units(root, layout='auto'):
                 findings.append(finding('symlink_not_followed', 'not_assessed', path,
                                         'Source symlinks are not followed.'))
             elif (stat.S_ISDIR(mode) if mode is not None else path.is_dir()):
-                children.append(path)
+                if not _ignored_server_folder(path, layout):
+                    children.append(path)
             elif (stat.S_ISREG(mode) if mode is not None else path.is_file()):
                 files.append(path)
             else:
@@ -131,7 +154,16 @@ def discover_units(root, layout='auto'):
         inferred_flywheel |= directory.name.lower() == 'acquisitions' or any(_flywheel_file(p) for p in files)
         # Acquisitions may contain a nested "files" or "dicom" directory.
         acquisition = directory.parent.name.lower() == 'acquisitions'
-        series = bool(SERIES_NAME.fullmatch(directory.name))
+        series = bool(SERIES_NAME.fullmatch(directory.name)) and not any(
+            DATED_SUBJECT_NAME.match(child.name) for child in children)
+        selected = 'flywheel' if layout == 'flywheel' or layout == 'auto' and inferred_flywheel else 'server'
+        if EXAM_NAME.fullmatch(directory.name) or DATED_SUBJECT_NAME.match(directory.name):
+            enclosing_series = None
+        boundary = (acquisition or series) if selected == 'server' else acquisition or (
+            enclosing_series is not None and _nested_boundary(directory, selected))
+        if enclosing_series is not None and boundary:
+            nested.setdefault(enclosing_series, set()).add(directory)
+        enclosing_series = directory if boundary else enclosing_series
         image_files = any(p.suffix.lower() in DICOM_SUFFIXES or p.name.lower().endswith(('.zip', '.gz', '.nii')) for p in files)
         data_files = image_files or any(not _derivative(p) and p.suffix.lower() not in SIDECAR_SUFFIXES for p in files)
         has_unit_children = any(child.name.lower() == 'acquisitions' or SERIES_NAME.fullmatch(child.name) or EXAM_NAME.fullmatch(child.name) for child in children)
@@ -141,17 +173,19 @@ def discover_units(root, layout='auto'):
                               standalone=standalone))
             return
         for child in children:
-            walk(child)
+            walk(child, enclosing_series)
         # Files at a container level must still be accounted for, without
         # recursing over its already-discovered series a second time.
         if files and data_files:
-            units.append(Unit(directory, str(directory) if has_unit_children else _exam_for(directory), directory.name,
+            units.append(Unit(directory, str(directory) if has_unit_children and not (series or acquisition) else _exam_for(directory), directory.name,
                               recursive=False))
 
     walk(root)
     detected = ('flywheel' if inferred_flywheel else 'server') if layout == 'auto' else layout
     for unit in units:
         unit.layout = detected
+    findings.extend(nested_series_finding(parent, children, _exam_for(parent))
+                    for parent, children in nested.items())
     return detected, units, findings
 
 
@@ -320,9 +354,12 @@ def materialize_unit(unit, temp_dir=None):
             result.findings.append(finding('directory_read_error', 'error', error.filename or unit.path,
                                            'Could not traverse the input directory.', error=str(error)))
 
-        directories = [(unit.path, False)]
+        nested = {}
+        directories = [(unit.path, False, None if unit.path.name.lower() == 'acquisitions' else unit.path)]
         while directories:
-            directory, child_directory = directories.pop()
+            directory, child_directory, enclosing_series = directories.pop()
+            if EXAM_NAME.fullmatch(directory.name) or DATED_SUBJECT_NAME.match(directory.name):
+                enclosing_series = None
             # As in os.walk(followlinks=False), recheck a child before descent.
             if child_directory and os.path.islink(directory):
                 continue
@@ -341,11 +378,15 @@ def materialize_unit(unit, temp_dir=None):
             retained = []
             for entry in children if unit.recursive else ():
                 path = Path(entry.path)
+                if _ignored_server_folder(path, unit.layout):
+                    continue
                 if path.is_symlink():
                     result.findings.append(finding('symlink_not_followed', 'not_assessed', path,
                                                    'Source symlinks are not followed.'))
                 else:
                     retained.append(path)
+                    if enclosing_series is not None and _nested_boundary(path, unit.layout):
+                        nested.setdefault(enclosing_series, set()).add(path)
             for entry in files:
                 if entry.name.lower() in HOUSEKEEPING:
                     continue
@@ -361,5 +402,8 @@ def materialize_unit(unit, temp_dir=None):
                     continue
                 result.file_count += 1
                 consume(path, str(path))
-            directories.extend((path, True) for path in reversed(retained))
+            directories.extend((path, True, path if _nested_boundary(path, unit.layout) else enclosing_series)
+                               for path in reversed(retained))
+        result.findings.extend(nested_series_finding(parent, children, _exam_for(parent))
+                               for parent, children in nested.items())
         yield result

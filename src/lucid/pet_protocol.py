@@ -4,6 +4,7 @@ from datetime import datetime
 from functools import lru_cache
 import json
 import math
+import re
 
 from .completeness import _geometry
 from .models import finding
@@ -150,6 +151,21 @@ def _timestamp(record):
     return _parse_timestamp(str(date) + str(time))
 
 
+def _full_timestamp(value):
+    if not isinstance(value, str) or re.fullmatch(r'[0-9]{14}(?:\.[0-9]{1,6})?(?:[+-][0-9]{4})?', value) is None:
+        return None
+    return _parse_timestamp(value, True)
+
+
+def _injection_timestamp(record):
+    items = record.get('RadiopharmaceuticalInformationSequence')
+    if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+        return None
+    timestamps = [_full_timestamp(item.get('RadiopharmaceuticalStartDateTime')) for item in items]
+    first = timestamps[0]
+    return first if first is not None and all(value == first for value in timestamps) else None
+
+
 def _frame_groups(images):
     slices = {_number(record.get('NumberOfSlices')) for record in images}
     if len(slices) != 1 or None in slices:
@@ -236,11 +252,11 @@ def check_pet_protocol(records, path):
         profile = PET_PROTOCOL_PROFILES[family]
         assessment['expected_settings'] = {**profile, 'slices_per_volume': 89,
                                           'frame_duration_s': frame_seconds,
-                                          'pre_frame_delay_s': '1020–1380 seconds (17–23 minutes), inclusive.' if is_static else 0}
+                                          'pre_frame_delay_s': 'Nonnegative; source PET start plus delay is at least 90 minutes after recorded injection.' if is_static else 0}
         if is_static:
             assessment['expected_settings']['volumes'] = 1
             assessment['limitations'].append(
-                'The absolute 90–110-minute post-injection window requires verified source or REDCap timing; recorded reconstruction delay alone does not establish it.')
+                'Post-injection timing uses the recorded DICOM injection datetime; its accuracy is not independently confirmed against REDCap. The static start has a 90-minute minimum with no upper cutoff.')
 
         def injection_present(record, key):
             items = record.get('RadiopharmaceuticalInformationSequence')
@@ -358,30 +374,37 @@ def check_pet_protocol(records, path):
                 checks.append({'id': 'static_volume_count', 'expected': 1, 'status': 'not_applicable',
                                'reason': 'NumberOfTimeSlices is absent from all static images; single-volume coverage is assessed using STATIC type, ImageIndex and observed 89-plane geometry.'})
 
-        def duration(record):
+        def duration(record, seconds=frame_seconds):
             values = []
-            for key, expected, tolerance in (('ActualFrameDuration', frame_seconds * 1000, 1),
-                                              ('GE_pet_frame_duration_s', frame_seconds, .001)):
+            for key, expected, tolerance in (('ActualFrameDuration', seconds * 1000, 1),
+                                              ('GE_pet_frame_duration_s', seconds, .001)):
                 if key in record:
                     values.append(_same(record[key], expected, tolerance))
             return _combine(values) if values else None
 
-        check('frame_duration', f'{frame_seconds} seconds / {frame_seconds * 1000} milliseconds.',
-              ('ActualFrameDuration', 'GE_pet_frame_duration_s'), duration)
+        duration_check = check('frame_duration', f'{frame_seconds} seconds / {frame_seconds * 1000} milliseconds.',
+                               ('ActualFrameDuration', 'GE_pet_frame_duration_s'), duration)
         if is_static:
             def source_delay(record):
                 delay = _number(record.get('GE_pet_acquisition_delay_s'))
-                scan = _timestamp({'AcquisitionDateTime': record.get('GE_pet_scan_datetime')})
-                start = _timestamp({'AcquisitionDateTime': record.get('GE_pet_acquisition_start')})
+                scan = _full_timestamp(record.get('GE_pet_scan_datetime'))
+                start = _full_timestamp(record.get('GE_pet_acquisition_start'))
+                injection = _injection_timestamp(record)
                 seconds = ((start - scan).total_seconds()
                            if start is not None and scan is not None
                            and (start.utcoffset() is None) == (scan.utcoffset() is None) else None)
-                return _combine([None if delay is None else 1020 <= delay <= 1380,
+                source_after_injection = ((scan - injection).total_seconds()
+                                          if scan is not None and injection is not None
+                                          and (scan.utcoffset() is None) == (injection.utcoffset() is None) else None)
+                return _combine([None if delay is None else delay >= 0,
+                                 None if delay is None or source_after_injection is None
+                                 else source_after_injection + delay >= 5400,
                                  None if delay is None or seconds is None
                                  else math.isclose(delay, seconds, rel_tol=0, abs_tol=1)])
 
-            check('pre_frame_delay', 'GE delay is 17–23 minutes inclusive (20 minutes ±3), and agrees with acquisition start minus source scan time within one second.',
-                  ('GE_pet_acquisition_delay_s', 'GE_pet_acquisition_start', 'GE_pet_scan_datetime'), source_delay)
+            check('pre_frame_delay', 'Source PET start minus recorded injection datetime plus nonnegative GE delay is at least 5400 seconds (90 minutes); delay agrees with acquisition start minus source scan time within one second.',
+                  ('GE_pet_acquisition_delay_s', 'GE_pet_acquisition_start', 'GE_pet_scan_datetime',
+                   'RadiopharmaceuticalInformationSequence'), source_delay)
         else:
             check('pre_frame_delay', 'Recorded GE acquisition delay is zero.', ('GE_pet_acquisition_delay_s',),
                   lambda r: _same(r.get('GE_pet_acquisition_delay_s'), 0, .001))
@@ -468,6 +491,36 @@ def check_pet_protocol(records, path):
                            'status': 'not_applicable' if grouped is None else 'passed' if len(grouped[1]) == 1 else 'failed'})
             continuity['reason'] = 'Static reconstruction integrates one volume; temporal frame cadence is not applicable.'
         checks.extend((geometry, continuity))
+
+        if not is_static and grouped is not None and duration_check['status'] == 'failed':
+            declared = {_number(record.get('NumberOfTimeSlices')) for record in images}
+            frames = next(iter(declared)) if len(declared) == 1 else None
+            uids = [record.get('SOPInstanceUID') for record in images]
+            if (frames is not None and frames.is_integer() and frames >= 2
+                    and sorted(groups) == list(range(int(frames)))
+                    and all(item['status'] == 'passed' for item in geometry['frames'])
+                    and continuity['status'] == 'passed'
+                    and all(uids) and len(set(uids)) == len(images)):
+                terminal = groups[int(frames) - 1]
+                milliseconds = _number(terminal[0].get('ActualFrameDuration'))
+                seconds = milliseconds / 1000 if milliseconds is not None else _number(
+                    terminal[0].get('GE_pet_frame_duration_s'))
+                _, planes, error = _geometry(images)
+                if (seconds is not None and 0 < seconds < 300 and not error and len(planes) == 89
+                        and all(duration(record) is True for frame, group in groups.items()
+                                if frame < frames - 1 for record in group)
+                        and all(duration(record, seconds) is True for record in terminal)
+                        and all(_number(record[key]) > 0 for record in terminal
+                                for key in ('ActualFrameDuration', 'GE_pet_frame_duration_s') if key in record)):
+                    receipt = {'frame': int(frames), 'duration_s': seconds, 'slices': 89,
+                               'preceding_full_frames': int(frames) - 1,
+                               'original_mismatching_images': duration_check['mismatching_images']}
+                    duration_check.update(status='passed', matching_images=len(images), mismatching_images=0,
+                                          short_terminal_frame=receipt)
+                    assessment.setdefault('informational_notes', []).append({
+                        'code': 'short_terminal_pet_frame',
+                        'message': 'A spatially complete shorter final PET frame follows complete 300-second frames and is accepted under the terminal-frame policy.',
+                        'details': receipt})
 
     failed = [item for item in checks if item['status'] == 'failed']
     unavailable = [item for item in checks if item['status'] == 'not_assessed']

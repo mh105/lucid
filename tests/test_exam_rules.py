@@ -218,41 +218,49 @@ def interrupted_diffusion(last=7, original=False):
 
 @pytest.mark.parametrize('last,files', [(7, 508), (8, 617)])
 @pytest.mark.parametrize('original', [False, True])
-def test_real_ge_interleaved_partial_shapes_need_a_complete_later_matching_repeat(last, files, original):
+def test_real_ge_interleaved_partial_shapes_do_not_need_a_later_repeat(last, files, original):
     early = checked(interrupted_diffusion(last, original))
     assert len(early[0]) == files
-    assert 'image_number_gaps' in codes(early)  # Candidate alone changes no findings.
-    assert not early[2].get('informational_notes')
+    assert not codes(early)
     assert early[2]['interleaved_terminal_volume_candidate']['observed_last_volume_locations'] == files % 80
     later = checked(ge_diffusion_run(33, number=15, time='120300', original=original))
     early[1].append(finding('embedded_dicom_header', 'error', '/exam/014/I1', 'Corrupted pixels'))
     suppress_repeated_early_terminations([early, later])
     assert codes(early) == {'embedded_dicom_header'}
-    note = next(note for note in early[2]['informational_notes'] if note['code'] == 'early_termination_repeated')
-    assert note['details']['interleaved_terminal_volume']['observed_last_volume_locations'] == files % 80
-    assert 'multiband_factor' not in note['details']['interleaved_terminal_volume']
+    note = next(note for note in early[2]['informational_notes'] if note['code'] == 'early_termination_interleaved')
+    assert note['details']['observed_last_volume_locations'] == files % 80
+    assert 'multiband_factor' not in note['details']
 
 
-@pytest.mark.parametrize('problem', ['no_repeat', 'incomplete_repeat', 'middle_hole', 'nonprefix', 'protocol_mismatch'])
-def test_interleaved_fallback_does_not_hide_uncorroborated_or_unexplained_loss(problem):
+@pytest.mark.parametrize('problem', ['middle_hole', 'nonprefix'])
+def test_interleaved_diffusion_exception_does_not_hide_unexplained_loss(problem):
     records = interrupted_diffusion()
-    later_records = ge_diffusion_run(20 if problem == 'incomplete_repeat' else 33, number=15, time='120300')
+    later_records = ge_diffusion_run(33, number=15, time='120300')
     if problem == 'middle_hole':
         records = [record for record in records if record['InstanceNumber'] != 162]
     elif problem == 'nonprefix':
         records = [record for record in records if record['InstanceNumber'] != 485]
-    elif problem == 'protocol_mismatch':
-        for record in later_records:
-            record['ProtocolName'] = 'different protocol'
     early = checked(records)
-    suppress_repeated_early_terminations([early] + ([] if problem == 'no_repeat' else [checked(later_records)]))
+    suppress_repeated_early_terminations([early, checked(later_records)])
     assert 'image_number_gaps' in codes(early)
     assert early[2]['status'] == 'failed'
     assert not any(note['code'] == 'early_termination_repeated' for note in early[2].get('informational_notes', []))
 
 
+@pytest.mark.parametrize('repeat', ['absent', 'incomplete', 'protocol_mismatch'])
+def test_accepted_interleaved_diffusion_stop_does_not_depend_on_repeat_context(repeat):
+    early = checked(interrupted_diffusion())
+    records = ge_diffusion_run(20 if repeat == 'incomplete' else 33, number=15, time='120300')
+    if repeat == 'protocol_mismatch':
+        for record in records:
+            record['ProtocolName'] = 'different protocol'
+    suppress_repeated_early_terminations([early] + ([] if repeat == 'absent' else [checked(records)]))
+    assert not codes(early)
+    assert early[2]['informational_notes'][0]['code'] == 'early_termination_interleaved'
+
+
 def test_explicit_terminal_rpt_marker_is_allowed_when_other_acquisition_parameters_match():
-    early, records = checked(interrupted_diffusion()), ge_diffusion_run(33, number=16, time='120300')
+    early, records = checked(run()), run(volumes=4, number=17, time='120300')
     for record in records:
         record['SeriesDescription'] += ' RPT'
     suppress_repeated_early_terminations([early, checked(records)])
@@ -262,13 +270,13 @@ def test_explicit_terminal_rpt_marker_is_allowed_when_other_acquisition_paramete
 
 @pytest.mark.parametrize('problem', ['other_suffix', 'changed_echo_time'])
 def test_rpt_matching_does_not_allow_arbitrary_suffixes_or_changed_parameters(problem):
-    early, records = checked(interrupted_diffusion()), ge_diffusion_run(33, number=16, time='120300')
+    early, records = checked(run()), run(volumes=4, number=17, time='120300')
     for record in records:
         record['SeriesDescription'] += ' RPT' if problem == 'changed_echo_time' else ' MODIFIED'
         if problem == 'changed_echo_time':
             record['EchoTime'] = 35
     suppress_repeated_early_terminations([early, checked(records)])
-    assert 'image_number_gaps' in codes(early)
+    assert 'temporal_coverage_incomplete' in codes(early)
 
 
 @pytest.mark.parametrize('with_factor', [False, True])

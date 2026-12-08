@@ -9,10 +9,31 @@ import re
 import numpy as np
 
 from .models import finding
-from .exam_rules import suppress_incomplete_multiband_interleaving
+from .amri import amri_temporal_count, validate_amri_grid
+from .derived_mr import is_mip_projection, is_pasted_localizer, validate_derived_geometry
+from .exam_rules import (suppress_incomplete_multiband_interleaving,
+                         suppress_interleaved_diffusion_early_stop)
 from .missing import consolidate_missing, consolidate_pet_missing
 from .policy import automatic_pet_completeness_exemption
 from .qsm import ge_qsm_groups
+
+
+_DERIVED_CBF_NAMES = {'(cbf) easl llld pld4 ld3', '(color cbf) easl llld pld4 ld3'}
+_SOURCE_DIFFUSION_NAME = 'source: dti_108_7s_2thick_2space_dl'
+
+
+def _cbf_map_candidate(records):
+    names = {str(r.get('SeriesDescription', '')).strip().casefold() for r in records}
+    # Legacy maps omit the parent ASL technique fields, sometimes with all GE
+    # dimensions removed. Their existing spatial/derived-unknown models apply.
+    return bool(names & _DERIVED_CBF_NAMES) and any(
+        r.get('GE_asl_technique') is not None or r.get('GE_asl_technique_description') is not None
+        for r in records)
+from .mrac import check_mrac_component
+from .interpolated_mr import check_interpolated_mr
+from .delenc_asl import check_delenc_asl, check_delenc_composite
+from .cardiac_pc import check_cardiac_pc
+from .b1_map import check_b1_map
 
 
 def _status(findings):
@@ -203,11 +224,99 @@ def _localizer(records, numbers, spatial, originals, findings, summary, path):
     return [0] * len(records), [plane_locations[id(record)] for record in records], spatial
 
 
+def _coil_calibration(records, numbers, spatial, originals, findings, summary, path):
+    """Check the confirmed GE body/head-coil, 2x reconstructed calibration profile."""
+    summary.update(mode='coil_calibration_mr', count_model='ge_two_coil_calibration',
+                   declared_spatial_locations=spatial)
+    total = _declared(records, 'ImagesInAcquisition', findings, path)
+    # These are declared output dimensions, independent of the received count.
+    # GE ImagesInSeries remains informational; it is not an expected total.
+    valid_counts = spatial is not None and total == 4 * spatial
+    for field in ('GE_locations_in_acquisition', 'ImagesInAcquisition'):
+        valid_counts = valid_counts and all(
+            _positive(r.get(field)) is not None and _positive(r[field]) == float(r[field])
+            for r in records)
+    if (not valid_counts or not originals
+            or any(not str(r.get('Manufacturer', '')).upper().startswith('GE ')
+                   or str(r.get('MRAcquisitionType', '')).upper() != '3D'
+                   or 'DERIVED' in str(r.get('ImageType') or ()).upper()
+                   or _positive(r.get('EchoNumbers')) != 1
+                   or _positive(r.get('GE_num_echoes')) != 1
+                   or r.get('GE_complex_component') != 0
+                   or _positive(r.get('AcquisitionNumber')) != 1
+                   or any(r.get(field) is not None and _positive(r[field]) != 1
+                          for field in ('TemporalPositionIdentifier', 'NumberOfTemporalPositions'))
+                   for r in records)):
+        findings.append(finding('calibration_model_unavailable', 'not_assessed', path,
+                                'Coil calibration needs the original GE 3D, single-echo magnitude profile with a consistent declared two-coil reconstructed output total.'))
+        return
+    expected = total // 2
+    summary.update(expected_count=total, expected_spatial_locations=expected,
+                   expected_count_source=['ImagesInAcquisition (0020,1002), two-coil GE calibration with 2x reconstructed acquisition locations'],
+                   expected_coils=['BODY', 'RM:8HRBrain'], expected_volumes=2,
+                   grouping='ReceiveCoilName and physical plane position')
+    coils = [str(r.get('ReceiveCoilName', '')).strip().upper() for r in records]
+    if any(coil not in {'BODY', 'RM:8HRBRAIN'} for coil in coils):
+        findings.append(finding('calibration_model_unavailable', 'not_assessed', path,
+                                'Coil calibration requires BODY or RM:8HRBrain ReceiveCoilName on every image.'))
+        return
+    locations, centres, error = _geometry(records)
+    try:
+        if error:
+            raise ValueError(error)
+        first = records[0]
+        orientation = np.asarray(first['ImageOrientationPatient'], dtype=float).reshape(2, 3)
+        if not np.allclose(orientation @ orientation.T, np.eye(2), atol=1e-5, rtol=0):
+            raise ValueError('Invalid orthonormal image orientation.')
+        grid = np.asarray([first['Rows'], first['Columns'], *first['PixelSpacing']], dtype=float)
+        if grid.shape != (4,) or not np.all(np.isfinite(grid)) or np.any(grid <= 0):
+            raise ValueError('Invalid image grid.')
+        origin = orientation @ np.asarray(first['ImagePositionPatient'], dtype=float)
+        step = float(first['SpacingBetweenSlices'])
+        if not np.isfinite(step) or step <= .02:
+            raise ValueError('Unsupported reconstructed plane spacing.')
+        frame = str(first.get('FrameOfReferenceUID') or '').strip()
+        if not frame:
+            raise ValueError('FrameOfReferenceUID is required.')
+        for record in records:
+            direction = np.asarray(record['ImageOrientationPatient'], dtype=float).reshape(2, 3)
+            position = np.asarray(record['ImagePositionPatient'], dtype=float)
+            other_grid = np.asarray([record['Rows'], record['Columns'], *record['PixelSpacing']], dtype=float)
+            if (not np.allclose(direction, orientation, atol=1e-5, rtol=0)
+                    or other_grid.shape != (4,) or not np.allclose(other_grid, grid, atol=1e-5, rtol=0)
+                    or not np.allclose(orientation @ position, origin, atol=.01, rtol=0)
+                    or not np.isclose(float(record['SpacingBetweenSlices']), step, atol=.01, rtol=0)
+                    or not np.isclose(float(record['SliceThickness']), 2 * step, atol=.01, rtol=0)
+                    or str(record.get('FrameOfReferenceUID') or '').strip() != frame):
+                raise ValueError('Coil images do not share a consistent reconstructed grid.')
+        if len(centres) > 1 and not np.allclose(np.diff(centres), step, atol=.01, rtol=0):
+            raise ValueError('Physical plane spacing differs from the declared reconstructed spacing.')
+    except (KeyError, TypeError, ValueError) as error:
+        findings.append(finding('calibration_geometry_unavailable', 'not_assessed', path,
+                                'Coil calibration needs matching physical image grids and regular reconstructed plane spacing.',
+                                reason=str(error)))
+        return
+    groups = {coil: [location for label, location in zip(coils, locations) if label == coil]
+              for coil in ('BODY', 'RM:8HRBRAIN')}
+    coverage = [{'receive_coil': coil, 'dicom_objects': len(values),
+                 'observed_spatial_locations': len(set(values)), 'expected_locations': expected}
+                for coil, values in groups.items()]
+    incomplete = [group for group in coverage
+                  if group['dicom_objects'] != expected or group['observed_spatial_locations'] != expected]
+    summary.update(observed_spatial_locations=len(centres),
+                   observed_volumes=sum(bool(values) for values in groups.values()),
+                   coil_groups=coverage, incomplete_volumes=incomplete)
+    if numbers is not None and max(numbers) <= total:
+        summary['terminal_image_present'] = total in numbers
+    if incomplete or set(groups['BODY']) != set(groups['RM:8HRBRAIN']):
+        findings.append(finding('spatial_coverage_incomplete', 'review', path,
+                                'Coil calibration requires one image at every declared reconstructed plane for each of the two receive coils.',
+                                expected_images=total, expected_locations_per_coil=expected, coil_groups=coverage))
+    return coils, locations, expected
+
+
 def _ge_mr_output_model(records, spatial, originals, findings, summary, path):
     """Return a validated GE output total and optional per-pass volume labels."""
-    if not all(str(record.get('Manufacturer', '')).upper().startswith('GE ') for record in records):
-        return None
-
     def declared(key):
         total = _declared(records, key, findings, path)
         missing = sum(_positive(record.get(key)) is None
@@ -218,6 +327,35 @@ def _ge_mr_output_model(records, spatial, originals, findings, summary, path):
                                     field=key, missing_images=missing))
             return None
         return total
+
+    descriptions = {str(r.get('SeriesDescription', '')).strip().casefold() for r in records}
+    if _cbf_map_candidate(records):
+        summary['count_model'] = 'ge_derived_asl_cbf_map'
+        locations = declared('GE_locations_in_acquisition')
+        total = declared('ImagesInAcquisition')
+        valid = len(descriptions) == 1 and locations is not None and total == 2 * locations
+        for record in records:
+            kind = record.get('ImageType') or ()
+            kind = {str(value).strip().upper() for value in
+                    (kind.split('\\') if isinstance(kind, str) else kind)}
+            valid = valid and kind == {'DERIVED', 'PRIMARY', 'ASL', 'PERFUSION_ASL'}
+            valid = valid and str(record.get('Manufacturer', '')).upper().startswith('GE ')
+            valid = valid and str(record.get('MRAcquisitionType', '')).upper() == '3D'
+            valid = valid and record.get('GE_asl_technique') == 'PSEUDOCONTINUOUS'
+            valid = valid and record.get('GE_asl_technique_description') == '3D pulsed continuous ASL technique'
+            valid = valid and all(record.get(key) == value for key, value in (
+                ('GE_number_of_acquisitions', 2), ('AcquisitionNumber', 2),
+                ('EchoNumbers', 1), ('GE_num_echoes', 1), ('GE_complex_component', 2)))
+            valid = valid and all(record.get(key) is None or record[key] == 1
+                                  for key in ('TemporalPositionIdentifier', 'NumberOfTemporalPositions'))
+        if not valid:
+            findings.append(finding('asl_output_model_unavailable', 'not_assessed', path,
+                                    'Derived CBF-map completeness requires the verified single-volume GE ASL map profile.'))
+            return None, [], None
+        return locations, ['GE Locations in Acquisition, single derived CBF map'], None
+
+    if not all(str(record.get('Manufacturer', '')).upper().startswith('GE ') for record in records):
+        return None
 
     pairs = {
         ('PSEUDOCONTINUOUS', '3D pulsed continuous ASL technique'): 'PW',
@@ -279,6 +417,26 @@ def _ge_mr_output_model(records, spatial, originals, findings, summary, path):
             return None, [], None
         summary['count_model'] = 'ge_prescribed_diffusion_dimensions'
         directions = declared('GE_diffusion_directions')
+        source_output = all(
+            str(r.get('SeriesDescription', '')).strip().casefold() == _SOURCE_DIFFUSION_NAME
+            and 'DIFFUSION' in (r.get('ImageType') or ())
+            and r.get('GE_diffusion_b0_volumes') == 0 for r in records)
+        if source_output and directions == 108:
+            if any('DERIVED' in str(r.get('ImageType') or ()).upper() for r in records):
+                findings.append(finding('source_diffusion_model_unavailable', 'not_assessed', path,
+                                        'The declared SOURCE diffusion output model requires original acquisition images.'))
+                return None, [], None
+            total = declared('ImagesInAcquisition')
+            locations = declared('GE_locations_in_acquisition')
+            flags = {r.get('GE_vas_collapse') for r in records}
+            if (locations == spatial and total == spatial * (directions + 1)
+                    and flags and flags <= {14, 16} and all(
+                        r.get('GE_bvalue') == 0 if r.get('GE_vas_collapse') == 14
+                        else isinstance(r.get('GE_bvalue'), (int, float))
+                        and np.isfinite(r['GE_bvalue']) and r['GE_bvalue'] > 0
+                        for r in records)):
+                summary['count_model'] = 'ge_source_diffusion_declared_output'
+                return total, ['ImagesInAcquisition, full original GE SOURCE diffusion output corroborated by declared directions and received b0/diffusion image types'], None
         b0 = declared('GE_diffusion_b0_volumes')
         if directions is None or b0 is None:
             return None, [], None
@@ -311,14 +469,90 @@ def _mr(records, numbers, findings, summary, path):
         image_type = {str(value).strip().upper() for value in image_type}
         projections = projections and {'DERIVED', 'PROJECTION IMAGE'} <= image_type
         originals = originals and 'ORIGINAL' in image_type
-    if projections:
-        summary.update(mode='derived_mr_projection', declared_spatial_locations=spatial,
+    descriptions = {re.sub(r'[\s_-]+', ' ', str(record.get('SeriesDescription', '')).strip()).casefold()
+                    for record in records}
+    if descriptions & {'(per del, mean pw, ref) easl delenc 3pld vascrush'}:
+        if descriptions != {'(per del, mean pw, ref) easl delenc 3pld vascrush'}:
+            findings.append(finding('delenc_composite_model_unavailable', 'not_assessed', path,
+                                    'DelEnc composite completeness requires a consistent supported recipe description.'))
+            return
+        return check_delenc_composite(records, spatial, findings, summary, path)
+    if 'b1 map' in descriptions:
+        if descriptions != {'b1 map'}:
+            findings.append(finding('b1_map_model_unavailable', 'not_assessed', path,
+                                    'B1 MAP requires a consistent series description.'))
+            return
+        return check_b1_map(records, findings, summary, path)
+    if descriptions & {'easl delenc 3pld vascrush'}:
+        if descriptions != {'easl delenc 3pld vascrush'}:
+            findings.append(finding('delenc_asl_model_unavailable', 'not_assessed', path,
+                                    'Raw DelEnc ASL requires a consistent series description.'))
+            return
+        return check_delenc_asl(records, spatial, findings, summary, path)
+    cbf_model = None
+    if _cbf_map_candidate(records):
+        cbf_model = _ge_mr_output_model(records, spatial, originals, findings, summary, path)
+        if cbf_model is None or cbf_model[0] is None:
+            return
+    source_model = None
+    source_names = {str(r.get('SeriesDescription', '')).strip().casefold() for r in records}
+    if _SOURCE_DIFFUSION_NAME in source_names:
+        if spatial is None or source_names != {_SOURCE_DIFFUSION_NAME} or any(
+                r.get('GE_diffusion_type') != 16 or _positive(r.get('GE_num_echoes')) != 1
+                for r in records):
+            findings.append(finding('source_diffusion_model_unavailable', 'not_assessed', path,
+                                    'SOURCE diffusion completeness requires its verified original single-echo GE diffusion profile.'))
+            return
+        source_model = _ge_mr_output_model(records, spatial, originals, findings, summary, path)
+        if source_model is None or source_model[0] is None:
+            if not findings:
+                findings.append(finding('source_diffusion_model_unavailable', 'not_assessed', path,
+                                        'SOURCE diffusion completeness requires a corroborated declared original output total.'))
+            return
+        if any(r.get('NumberOfTemporalPositions') is not None
+               and _positive(r['NumberOfTemporalPositions']) != source_model[0] // spatial
+               for r in records):
+            findings.append(finding('expected_counts_inconsistent', 'review', path,
+                                    'SOURCE diffusion temporal dimensions conflict with the declared image total.'))
+            return
+    if descriptions & {'fastcine pc 1', 'fastcine pc 2'}:
+        if len(descriptions) != 1:
+            findings.append(finding('cardiac_pc_model_unavailable', 'not_assessed', path,
+                                    'FastCINE PC requires a consistent series description.'))
+            return
+        return check_cardiac_pc(records, findings, summary, path)
+    amri = bool(descriptions & {'amri anatomy'})
+    if amri:
+        if descriptions != {'amri anatomy'}:
+            findings.append(finding('amri_model_unavailable', 'not_assessed', path,
+                                    'aMRI Anatomy requires a consistent series description.'))
+            return
+        temporal = amri_temporal_count(records, spatial, findings, summary, path)
+        if temporal is None:
+            return
+    if descriptions & {'asset cal', 'cal rm:8hrbrain', 'calibration scan'}:
+        if len(descriptions) != 1:
+            findings.append(finding('calibration_model_unavailable', 'not_assessed', path,
+                                    'Coil calibration requires a consistent series description.'))
+            return
+        return _coil_calibration(records, numbers, spatial, originals, findings, summary, path)
+    mrac, context = check_mrac_component(records, numbers, spatial, findings, summary, path)
+    if mrac:
+        return context
+    interpolated, context = check_interpolated_mr(records, numbers, spatial, findings, summary, path)
+    if interpolated:
+        return context
+    mip, pasted = is_mip_projection(records), is_pasted_localizer(records)
+    if projections or mip or pasted:
+        summary.update(mode='derived_mr_composite' if pasted else 'derived_mr_projection', declared_spatial_locations=spatial,
                        expected_spatial_locations=None)
+        if mip or pasted:
+            summary['derived_output_type'] = 'pasted_wb_localizer' if pasted else 'rotating_mip'
+            validate_derived_geometry(records, findings, path)
         findings.append(finding('planned_count_unavailable', 'not_assessed', path,
-                                'Acquisition spatial counts do not establish the number of derived projection images.'))
+                                'Acquisition spatial counts do not establish the number of derived projection or composite images.'))
         return
-    if all(re.sub(r'[\s_-]+', ' ', str(record.get('SeriesDescription', '')).strip()).casefold()
-           == '3 plane localizer' for record in records):
+    if descriptions in ({'3 plane localizer'}, {'hv 3ploc reference'}, {'3plane loc ssfse'}, {'station 1'}):
         return _localizer(records, numbers, spatial, originals, findings, summary, path)
     locations, centres, error = _geometry(records)
     if error:
@@ -326,6 +560,8 @@ def _mr(records, numbers, findings, summary, path):
                                 'MR volume completeness needs consistent physical image-plane geometry.', reason=error))
         return
     observed_spatial = len(centres)
+    if amri and not validate_amri_grid(records, centres, spatial, findings, path):
+        return
     summary['observed_spatial_locations'] = observed_spatial
     repeated_positions = observed_spatial < len(records)
     temporal_ids = {str(r['TemporalPositionIdentifier']) for r in records if r.get('TemporalPositionIdentifier') is not None}
@@ -370,7 +606,7 @@ def _mr(records, numbers, findings, summary, path):
     if qsm_model is not None:
         output_model = qsm_model[1], qsm_model[2], qsm_model[0]
     else:
-        output_model = _ge_mr_output_model(records, spatial, originals, findings, summary, path) if temporal is None else None
+        output_model = cbf_model or source_model or (_ge_mr_output_model(records, spatial, originals, findings, summary, path) if temporal is None else None)
     if output_model is not None:
         output_total, output_sources, output_labels = output_model
         if output_total is None:
@@ -435,6 +671,7 @@ def _mr(records, numbers, findings, summary, path):
     expected_volumes = output_total // spatial if output_model is not None else temporal * echo_count
     summary.update(expected_count=spatial * expected_volumes,
                    expected_count_source=output_sources if output_model is not None else [
+                       'GE Locations in Acquisition × CardiacNumberOfImages (0018,1090)' if amri else
                        'GE Locations in Acquisition × NumberOfTemporalPositions × observed echo groups'],
                    expected_volumes=expected_volumes)
     if source == 'geometry-verified InstanceNumber cycle' and numbers is not None:
@@ -586,6 +823,7 @@ def check_completeness(records, path):
     if modalities == {'MR'}:
         consolidate_missing(findings, numbers, spatial_context, summary, path)
         suppress_incomplete_multiband_interleaving(images, numbers, spatial_context, findings, summary)
+        suppress_interleaved_diffusion_early_stop(findings, summary)
     elif modalities == {'PT'} and summary.get('instance_number_missing_count') and summary.get('expected_count'):
         locations, _, error = _geometry(images)
         if not error:

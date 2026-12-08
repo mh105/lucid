@@ -1,6 +1,6 @@
 # LUCID — Lucas Utility for Checking Imaging Data
 
-**Current version: 0.3.4** · Python 3.10+
+**Current version: 0.3.16** · Python 3.10+
 
 LUCID validates local PET-MR exam folders, dated subject folders containing
 multiple exams, and individual series/acquisitions. It supports the legacy
@@ -11,6 +11,129 @@ reports must be written outside the input folders.
 Its rules include lab-specific GE PET-MR completeness and reconstruction
 policies. Review the [implemented checks](#implemented-checks) before applying
 them to another acquisition protocol.
+
+## Changes in 0.3.16
+
+- Flag the same canonical exam-folder name under different dated-subject paths,
+  including across years. Link every affected copy to one shared duplication
+  group and retain all locations and available StudyInstanceUID evidence.
+  Compare full exam names, so an exam number reused with a different date does
+  not trigger this rule. The check covers only the supplied input inventory;
+  it does not establish byte identity or choose a copy to delete.
+
+## Changes in 0.3.15
+
+- Infer a late FBB exam when tracer names are only `Other`, supported late-PET
+  descriptions are present, and consistent recorded clocks place the STATIC
+  frame start 90–100 minutes after injection. Require a nonnegative entered
+  delay and agreement with the source/output clocks within one second.
+  Record the heuristic evidence and continue checking every required manual
+  reconstruction. Explicit FBB/PI2620 metadata retain precedence.
+
+## Changes in 0.3.14
+
+- Check the verified linear `(per del, mean PW, REF) eASL DelEnc 3PLD VasCrush`
+  composite against its independently declared GE delay count and spatial grid.
+  Validate every per-delay, full-label PW and reference stack; missing entire
+  components or individual planes remain findings. Keep the raw six-pass model.
+- Report acquisition folders nested inside another series/acquisition as a
+  structural error. Consolidate duplicate-SOP and series-number reviews only
+  when byte-identical nested copies fully explain them, retaining the evidence
+  on the structural finding. Continue inspecting all files and preserve pixel
+  conflicts, uncertain duplicates and unrelated findings. Flywheel storage
+  wrappers and ordinary ZIP member directories remain supported.
+
+## Changes in 0.3.13
+
+- Recognize complete later localizer repeats when earlier missing orientation
+  groups were consolidated into terminal or internal numbering findings.
+  Individual missing slices and incomplete later repeats remain findings.
+- For GE `HV 3PLoc Reference`, allow positive TR changes and uniform in-plane
+  recentering when the reference frame, protocol, physical slice planes and
+  grid dimensions agree and a clean, complete three-plane repeat is available.
+  Record the replacement series and the observed TR and position changes.
+
+## Changes in 0.3.12
+
+- Calculate manual static PET start after injection from the recorded injection
+  datetime, source PET start, and entered reconstruction delay. Starts before
+  90 minutes are errors; there is no upper cutoff or fixed delay window.
+  Retain source/output clock agreement within one second. Both manual dynamic
+  profiles still require zero delay for FBB and PI2620.
+
+## Changes in 0.3.11
+
+- Widen the manual static PET source-relative acquisition delay to 15–25
+  minutes inclusive (20 minutes ±5). The recorded delay must still agree with
+  the source/output clocks within one second; dynamic outputs still require zero.
+
+## Changes in 0.3.10
+
+- Use independently declared cardiac phases for `aMRI - Anatomy`; its inherited
+  acquisition total includes a separate Preview stack. Check FastCINE PC outputs
+  against the declared phases and five verified output types, and B1 maps
+  against their declared two-output spatial prescription.
+- Validate GE Dixon MRAC components, interpolated `Sag CUBE T2` and AIF outputs,
+  derived CBF maps, and the raw six-pass DelEnc ASL profile with their specific
+  reconstruction dimensions. Unsupported metadata and missing images remain
+  findings; received counts do not establish their own expected totals.
+- Accept contiguous reformat numbering offsets only with independent full-source
+  field-of-view proof. Source acquisition times may span one second when the
+  target retains the exact acquisition start.
+- Recognize `3Plane Loc SSFSE`, `Station 1`, and `Calibration Scan` through the
+  existing guarded localizer and coil-calibration models.
+- Treat explicitly marked rotating MIP and pasted whole-body localizer images
+  as derived outputs with unknown planned counts. Validate every image's grid
+  and retain internal gaps and integrity findings.
+- Use the independently declared full image total for the verified original
+  `SOURCE: DTI_108_7s_2thick_2space_DL` profile when it corroborates the prescribed
+  directions and received b0/diffusion image types; do not reinterpret zero b0
+  metadata on other diffusion outputs.
+- Accept a shorter final manual dynamic PET frame when preceding frames have
+  the required 300-second duration, all declared frames contain 89 distinct
+  physical slice planes, and frame ordering, timing, and duration fields agree.
+  Preserve the shortened duration as information. Missing slices, shortened
+  non-final frames, and other reconstruction mismatches remain findings.
+
+## Changes in 0.3.9
+
+- Recognize `HV 3PLoc Reference` with the existing orientation-grouped localizer
+  completeness checks.
+- Validate the confirmed GE `ASSET Cal` and `Cal RM:8HRBrain` reconstructed
+  body/head-coil outputs using declared counts, receive-coil identity, and
+  matching physical grids. Missing coils or planes, inconsistent metadata,
+  and unsupported calibration profiles remain findings.
+
+## Changes in 0.3.8
+
+- Assess explicitly derived, orthogonal MR reformats against a trusted original
+  source's physical field of view before accepting inherited acquisition counts
+  as a false-positive output-count mismatch. Record the source and geometric
+  evidence. Partial, unmatched, or ambiguous reformats remain for review;
+  original-acquisition early-stop rules and integrity checks remain in effect.
+
+## Changes in 0.3.7
+
+- Recognize an original GE 2D diffusion acquisition that stops during an
+  interleaved final volume, after complete preceding volumes. A validated
+  odd/even physical-slice prefix is accepted as an early stop without requiring
+  a later complete repeat. Its numbering, spatial, and volume-count findings
+  become an informational note; observed and prescribed counts remain intact.
+  Other missing-slice patterns and integrity findings remain reportable.
+
+## Changes in 0.3.6
+
+- Exempt the confirmed LO text-length warning for `SeriesDescription (0008,103E)`
+  only when its complete value is
+  `SOURCE: Ax WMn v1 nTE4 pf70 bw62 ti500 rt2200 sr100 arc2x2 DLhigh du5:43`.
+  The full description is preserved. Other descriptions, fields, and reader
+  warnings retain their existing behavior; source DICOMs are not rewritten.
+
+## Changes in 0.3.5
+
+- Ignore server processing folders named `mri` directly beneath a dated-subject
+  folder, before discovery and validation. Copies in these folders no longer
+  contribute duplicate-image findings or manual PET reconstruction candidates.
 
 ## Changes in 0.3.4
 
@@ -76,6 +199,9 @@ lucid validate /data/exam --ignore-completeness MY_DEVELOPMENTAL_RECON \
 Flywheel acquisitions/archives. Use `--layout server` or `--layout flywheel` to
 resolve ambiguous downloads. Only files under the supplied input are inspected;
 an isolated acquisition cannot establish session-wide PET raw-data retention.
+In server layouts, a processing folder named `mri` directly under a dated-subject
+folder is ignored, including its contents. Other folders and Flywheel acquisitions
+named `mri` remain eligible for validation.
 
 Without `--output`, JSON is written to standard output. Progress goes to standard
 error. `--output` and `--text` create new files and refuse existing report paths.
@@ -165,6 +291,21 @@ with evidence. Severity is `error`, `exam`, `review`, or `not_assessed`; overall
 is `failed`, `needs_review`, `not_assessed`, or `passed`. An optional `progress`
 callback receives a dictionary at each series/acquisition boundary.
 
+The CLI compares exam folders across all supplied inputs. A single Python call
+also compares dated-subject folders within its input. For reports collected in
+separate calls, run the same cohort check after collecting the complete queue:
+
+```python
+from lucid.cohort import assess_duplicate_exams, apply_duplicate_exam_assessment
+
+assessment = assess_duplicate_exams(reports)
+reports = [apply_duplicate_exam_assessment(report, assessment) for report in reports]
+print(assessment['unique_group_count'])
+```
+
+Each affected dated subject receives a linked error; `unique_group_count`
+counts underlying duplication groups independently of these local references.
+
 `ignore_completeness=['MY_DEVELOPMENTAL_RECON']` extends the built-in completeness
 allowlist. The corresponding CLI option is repeatable `--ignore-completeness`.
 Custom entries match the full DICOM `SeriesDescription`, ignoring case and treating
@@ -205,8 +346,9 @@ and derivative checks still run for these acquisitions.
   The count is not hardcoded to 116 and no `120 - 4` correction is applied.
   Missing or conflicting counts and unsupported ZTE dimensions remain explicit;
   numbering, corruption, duplicate, and other integrity checks still run.
-- **Localizer completeness:** original, 2D, single-echo, single-timepoint `3-Plane Localizer`
-  series have a separate path. It compares unique DICOM objects and distinct
+- **Localizer completeness:** original, 2D, single-echo, single-timepoint
+  `3-Plane Localizer` and `HV 3PLoc Reference` series have a separate path.
+  It compares unique DICOM objects and distinct
   planes, grouped by orientation, against a consistent GE `Locations in
   Acquisition` count on every image. It does not require all images to be
   parallel or assume 21 images or equal counts per orientation. Unsupported
@@ -217,6 +359,16 @@ and derivative checks still run for these acquisitions.
   parameters, and every retained image's orientation and physical position.
   Individual missing planes within a retained group remain findings. The
   exception records the missing groups and replacement series as information.
+- **GE coil calibration completeness:** the confirmed original 3D, single-echo
+  magnitude `ASSET Cal` and `Cal RM:8HRBrain` profile requires a consistent
+  `ImagesInAcquisition` total on every image, equal to four times the declared
+  acquisition locations: two reconstructed planes per acquisition location for
+  each of the `BODY` and `RM:8HRBrain` receive coils. Each coil must contain one
+  image at every reconstructed plane on matching physical grids with regular
+  spacing and slice thickness equal to twice that spacing. The expected total is
+  independent of received images; GE `ImagesInSeries` remains informational.
+  Missing coils/planes and unsupported metadata remain findings. Other coil
+  names, reconstruction factors, and calibration profiles are not inferred.
 - **Derived MR projections:** images explicitly marked `DERIVED` and
   `PROJECTION IMAGE` in `ImageType` are not treated as a parallel spatial volume.
   Inherited acquisition locations do not predict the number of collapse or
@@ -235,7 +387,14 @@ and derivative checks still run for these acquisitions.
   `planned_count_assessment: "unknown"`, and `informational_notes`, without a
   finding or an overall status penalty. Actual index gaps, spatial discrepancies,
   inconsistent count headers, and the other integrity checks still produce findings.
-  A shortened acquisition with a consecutive prefix of received volumes can be
+  Original GE 2D diffusion outputs with complete preceding volumes and a
+  geometry-verified odd/even acquisition prefix in the terminal partial volume
+  are classified as early stops under lab policy. Their numbering, spatial,
+  and volume-count discrepancies are informational; a complete later repeat
+  is not required for this specific pattern. JSON preserves the actual counts,
+  retained planes, and suppressed findings. This pattern-based classification
+  does not independently prove the acquisition or transfer history.
+  Other shortened acquisitions with a consecutive prefix of received volumes can be
   recognized as an early stop when a complete, valid later matching acquisition
   occurs in the same exam. The trailing-volume discrepancy then becomes an informational note;
   internal gaps and unexplained incomplete spatial coverage remain findings.
@@ -262,6 +421,14 @@ and derivative checks still run for these acquisitions.
   verified frame and slice geometry consolidates these into one missing-DICOM
   error with the PET coverage evidence attached. Independent or unproven
   ImageIndex discrepancies retain their own coverage finding.
+- **Exam folders repeated across subjects:** the same full canonical server exam
+  name under different dated-subject paths is a duplication/naming error, even
+  when the dated-subject labels match but their year paths differ. Repeated
+  observations of the same exam path are counted once. Different date suffixes
+  and ordinary repeated Flywheel session labels are not matches. Available
+  StudyInstanceUIDs corroborate or qualify the evidence; missing or conflicting
+  UIDs do not make the folder-name collision valid. JSON retains one shared
+  cohort group with all locations and linked findings on affected subjects.
 - **Exam-folder count:** dated-subject folders require exactly two FBB exam
   folders or one PI2620 exam folder, including wholly empty discovered exams.
   Radiopharmaceutical metadata identify the tracer independently of exam count;
@@ -316,10 +483,10 @@ and derivative checks still run for these acquisitions.
   | Post-filter cutoff | 0.0 mm | 4.0 mm | 4.0 mm |
   | Z-axis filter | None: flag 0, ratio 0 | Standard: flag 2, ratio 4 (dimensionless) | Standard: flag 2, ratio 4 (dimensionless) |
   | Cardiac 3D filter | None | None | None |
-  | Frame duration | 300 seconds | 300 seconds | One 1200-second volume |
+  | Frame duration | 300 seconds; complete final frame may be shorter | Same | One 1200-second volume |
   | Injection start time `(0018,1072)` | Present and nonblank | Same | Same |
   | Injection start date/time `(0018,1078)` | Present and nonblank | Same | Same |
-  | Recorded acquisition delay | Zero | Zero | 17-23 minutes inclusive; agrees with source/output clocks within 1 second |
+  | Recorded acquisition delay | Zero for FBB and PI2620 | Zero for FBB and PI2620 | Nonnegative; calculated static start at least 90 minutes after injection; agrees with source/output clocks within 1 second |
   | Attenuation correction | Measured | Measured | Measured |
   | Truncation completion | Off | Off | Off |
   | Head attenuation acquisition / segmentation | ZTEAC / ZTE | ZTEAC / ZTE | ZTEAC / ZTE |
@@ -338,6 +505,13 @@ and derivative checks still run for these acquisitions.
   by missing DICOMs remains the existing completeness finding rather than a
   second prescription error. Adjacent observed dynamic frame starts are compared with
   the prescribed 300-second spacing; frame durations are assessed separately.
+  A single final dynamic frame may have a consistent positive duration below
+  300 seconds when at least one preceding frame has the required duration.
+  This exception requires complete declared frame indices, 89 distinct slice
+  planes per frame, unique image identities, matching duration fields, and
+  contiguous frame starts. It retains the actual duration as an informational
+  note and does not establish why the acquisition ended. Missing slices,
+  shortened earlier frames, and conflicting metadata retain their findings.
   The frame total is not fixed at eight: the intended full
   source interval cannot be established from the output's own count alone.
 
@@ -345,7 +519,8 @@ and derivative checks still run for these acquisitions.
   (0054,0016)` on every manual reconstruction image. A missing/empty sequence or
   missing/blank field is an `error`, with affected image counts retained in the
   per-setting evidence. One injection field does not substitute for the other.
-  This checks availability; it does not prescribe a post-injection window.
+  These presence checks apply to all manual profiles. Static timing additionally
+  uses the recorded injection datetime as its post-injection reference.
 
   GE private fields are decoded through their private creators, including
   nested MRAC sequences and remapped private blocks. A definite mismatch emits
@@ -361,14 +536,21 @@ and derivative checks still run for these acquisitions.
   remain visible when the FBB static requirement or PI2620 static prohibition
   cannot be established; a late-interval label alone cannot certify compliance.
 
-  Static source-relative delay uses GE scan datetime `(0009,xx0D)` and output
-  acquisition start `(0009,xx6C)`, alongside delay `(0009,xx6B)`. The manual's
-  delay is 90 minutes minus the PET start after injection; 20 minutes is the
-  usual example. The lab permits a deviation of at most 3 minutes from that
-  20-minute delay, so values below 1020 or above 1380 seconds are errors.
-  The exact 90-110-minute clinical interval still requires
-  confirmed injection/source timing from REDCap; internal clock agreement does
-  not independently establish that interval.
+  Static timing uses GE source scan datetime `(0009,xx0D)`, entered delay
+  `(0009,xx6B)`, and `RadiopharmaceuticalStartDateTime (0018,1078)`:
+  `static start after injection = source scan datetime - injection datetime + delay`.
+  A result below 5400 seconds (90 minutes) is an `error`; exactly 90 minutes
+  passes. There is no upper cutoff or fixed accepted delay range. Thus a source
+  start at 40 minutes with a 50-minute delay passes, as does a source start at
+  90 minutes with zero delay. A source start at 70 minutes with zero delay fails.
+  Negative delays are errors. The entered delay must still agree with output
+  acquisition start `(0009,xx6C)` minus source scan datetime within one second;
+  that tolerance does not relax the 90-minute minimum.
+  Missing, unreadable, conflicting injection datetimes or incompatible timestamp
+  timezone information leave timing `not_assessed`. The existing required
+  injection-field presence checks still apply. The injection reference comes
+  from DICOM headers and is not independently verified against REDCap. The
+  separate static frame-duration check still requires 1200 seconds.
 
   The lab-confirmed filter pairs are exact: i3 and static require post-filter code 1
   (`post_filter`, `(0009,xxBA)`) with a 4.0-mm cutoff (`post_filt_parm`,

@@ -189,6 +189,30 @@ def suppress_incomplete_multiband_interleaving(records, numbers, context, findin
           suppressed_findings=[{'code': item.code, 'details': item.details} for item in removed])
 
 
+def suppress_interleaved_diffusion_early_stop(findings, summary):
+    """Accept the validated terminal GE diffusion slice prefix without a repeat."""
+    candidate = summary.get('interleaved_terminal_volume_candidate')
+    if summary.get('count_model') != 'ge_prescribed_diffusion_dimensions' or not candidate:
+        return
+    codes = {'image_number_gaps', 'spatial_coverage_incomplete',
+             'temporal_coverage_incomplete', 'missing_images_at_end'}
+    removed = [item for item in findings if item.code in codes]
+    if not removed:
+        return
+    findings[:] = [item for item in findings if item not in removed]
+    evidence = {**candidate, 'evidence_scope':
+                'Geometry-verified odd/even terminal slice prefix, classified as early stopping under the lab policy. '
+                'Multiband factor and acquisition cause are not established.'}
+    summary['interleaved_terminal_volume_candidate'] = evidence
+    _note(summary, 'early_termination_interleaved',
+          'A terminal interleaved partial volume after complete preceding GE diffusion volumes is treated as an early acquisition stop.',
+          **evidence, expected_volumes=summary['expected_volumes'],
+          expected_count=summary['expected_count'], observed_volumes=summary['observed_volumes'],
+          unique_dicom_objects=summary['unique_dicom_objects'],
+          suppressed_findings=[item.to_dict() for item in removed])
+    _update_status(findings, summary)
+
+
 def _single(records, field):
     values = [record.get(field) for record in records]
     if not values or any(value is None or value == '' for value in values):
@@ -196,9 +220,20 @@ def _single(records, field):
     return values[0] if all(str(value) == str(values[0]) for value in values) else None
 
 
+def _hv_localizer_pair(left, right):
+    frame = _single(left, 'FrameOfReferenceUID')
+    return (isinstance(frame, str) and bool(frame.strip())
+            and frame == _single(right, 'FrameOfReferenceUID')
+            and all(re.sub(r'[\s_-]+', ' ', str(_single(group, 'SeriesDescription')).strip()).casefold()
+                    == 'hv 3ploc reference' for group in (left, right))
+            and all(str(record.get('Manufacturer', '')).upper().startswith('GE ')
+                    for group in (left, right) for record in group))
+
+
 def _matching_protocol(left, right, *, localizer=False):
     if not _original_mr(left) or not _original_mr(right):
         return False
+    hv_localizer = localizer and _hv_localizer_pair(left, right)
     for field in ('SeriesDescription', 'ProtocolName', 'MRAcquisitionType'):
         a, b = _single(left, field), _single(right, field)
         if a is None or b is None:
@@ -220,6 +255,11 @@ def _matching_protocol(left, right, *, localizer=False):
         if a is None or b is None:
             return False
         try:
+            if hv_localizer and field == 'RepetitionTime':
+                if any(isinstance(value, bool) or not np.isscalar(value)
+                       or not np.isfinite(float(value)) or float(value) <= 0 for value in (a, b)):
+                    return False
+                continue
             a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
             if a.shape != b.shape or not np.allclose(a, b, atol=1e-4, rtol=1e-5):
                 return False
@@ -292,7 +332,7 @@ def _complete_repeat(records, summary, findings=()):
 
 
 def _localizer_repeat(records, summary, later_records, later_summary):
-    """Accept whole missing orientation groups with identical retained planes."""
+    """Accept whole missing orientations; HV repeats may translate within planes."""
     images = [record for record in records if record.get('is_image')]
     later_images = [record for record in later_records if record.get('is_image')]
     total = summary.get('expected_count')
@@ -307,6 +347,8 @@ def _localizer_repeat(records, summary, later_records, later_summary):
     retained_numbers = [_integer(record.get('InstanceNumber')) for record in images]
     if None in retained_numbers or len(set(retained_numbers)) != len(images):
         return None
+    hv_localizer = _hv_localizer_pair(records, later_records)
+    translations = defaultdict(list)
     try:
         for record in later_images:
             orientation = np.asarray(record['ImageOrientationPatient'], dtype=float)
@@ -322,17 +364,62 @@ def _localizer_repeat(records, summary, later_records, later_summary):
             return None
         if any(retained.intersection(numbers) and not set(numbers) <= retained for _, numbers in groups):
             return None
+        if hv_localizer:
+            normals = np.asarray([np.cross(direction[:3], direction[3:]) for direction, _ in groups])
+            if len(groups) != 3 or not np.allclose(normals @ normals.T, np.eye(3), atol=1e-4, rtol=0):
+                return None
+            for direction, _ in groups:
+                axes = np.asarray([direction[:3], direction[3:], np.cross(direction[:3], direction[3:])])
+                if not np.allclose(axes @ axes.T, np.eye(3), atol=1e-4, rtol=0):
+                    return None
+            pixels = np.asarray(_single(later_images, 'PixelSpacing'), dtype=float)
+            if pixels.shape != (2,):
+                return None
+            extent = np.asarray([float(_single(later_images, 'Columns')),
+                                 float(_single(later_images, 'Rows'))]) * pixels[::-1]
+            if not np.isfinite(extent).all() or np.any(extent <= 0):
+                return None
         for record, number in zip(images, retained_numbers):
             later = later_by_number.get(number)
-            if later is None or any(not np.allclose(record[field], later[field], atol=1e-3, rtol=0)
-                                    for field in ('ImageOrientationPatient', 'ImagePositionPatient')):
+            if later is None or not np.allclose(record['ImageOrientationPatient'], later['ImageOrientationPatient'],
+                                               atol=1e-4 if hv_localizer else 1e-3, rtol=0):
                 return None
+            if hv_localizer:
+                group = next(index for index, (_, numbers) in enumerate(groups) if number in numbers)
+                translations[group].append(np.asarray(later['ImagePositionPatient'], dtype=float)
+                                           - np.asarray(record['ImagePositionPatient'], dtype=float))
+            elif not np.allclose(record['ImagePositionPatient'], later['ImagePositionPatient'], atol=1e-3, rtol=0):
+                return None
+        if translations:
+            all_offsets = [offset for offsets in translations.values() for offset in offsets]
+            if not np.allclose(all_offsets, all_offsets[0], atol=1e-3, rtol=0):
+                return None
+        shifts = []
+        for group, offsets in translations.items():
+            direction, numbers = groups[group]
+            axes = np.asarray([direction[:3], direction[3:], np.cross(direction[:3], direction[3:])])
+            offset = offsets[0]
+            if offset.shape != (3,) or not np.isfinite(offsets).all():
+                return None
+            in_plane = axes[:2] @ offset
+            through_plane = float(axes[2] @ offset)
+            overlap = extent - np.abs(in_plane)
+            if abs(through_plane) > 1e-3 or np.any(overlap <= 0):
+                return None
+            shifts.append({'image_numbers': sorted(numbers),
+                           'later_minus_earlier_position_mm': offset.tolist(),
+                           'in_plane_shift_mm': in_plane.tolist(), 'through_plane_shift_mm': through_plane,
+                           'overlap_fraction': float(np.prod(overlap / extent))})
     except (KeyError, TypeError, ValueError):
         return None
     return {'expected_locations': total, 'observed_locations': len(images),
             'retained_orientation_groups': len(groups) - len(missing_groups),
             'expected_orientation_groups': len(groups),
-            'missing_orientation_image_numbers': [sorted(numbers) for numbers in missing_groups]}
+            'missing_orientation_image_numbers': [sorted(numbers) for numbers in missing_groups],
+            **({'hv_reference_repeat': {'earlier_repetition_time_ms': float(_single(records, 'RepetitionTime')),
+                                       'later_repetition_time_ms': float(_single(later_records, 'RepetitionTime')),
+                                       'frame_of_reference_uid': _single(records, 'FrameOfReferenceUID'),
+                                       'retained_group_translations': shifts}} if hv_localizer else {})}
 
 
 def _related_findings(records, findings):
@@ -358,7 +445,11 @@ def suppress_repeated_early_terminations(checked, integrity_findings=()):
     """Accept supported MR early stops only with a valid complete later repeat."""
     for records, findings, summary in checked:
         localizer = summary.get('mode') == 'localizer_mr' and any(
-            item.code == 'spatial_coverage_incomplete' for item in findings)
+            item.code == 'spatial_coverage_incomplete'
+            or item.code in {'image_number_gaps', 'missing_images_at_end'} and any(
+                coverage['code'] == 'spatial_coverage_incomplete'
+                for coverage in item.details.get('spatial_coverage', {}).get('coverage_findings', []))
+            for item in findings)
         early_tail = _early_tail(records, summary)
         candidate = summary.get('interleaved_terminal_volume_candidate') if not early_tail else None
         if candidate and sum(bool(record.get('is_image')) for record in records) != summary.get('unique_dicom_objects'):

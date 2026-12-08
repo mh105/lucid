@@ -46,6 +46,75 @@ def test_server_discovery_keeps_exams_and_empty_sequences(tmp_path):
     assert not findings
 
 
+@pytest.mark.parametrize('layout', ['auto', 'server'])
+@pytest.mark.parametrize('from_year', [False, True])
+def test_subject_processing_mri_is_not_discovered_or_read(tmp_path, monkeypatch, layout, from_year):
+    import lucid.inputs as inputs
+    subject = tmp_path / '2025' / '25-03-07.1_3T1'
+    series = subject / '7021_03072025' / '001'
+    image = put(series / 'I0001.dcm')
+    processing = subject / 'mri'
+    archive(processing / 'copy.dicom.zip', [('I0001.img', DICOM)])
+    put(processing / 'unknown.data', b'processing input')
+    original = inputs._sorted_entries
+
+    def entries(directory):
+        assert not Path(directory).is_relative_to(processing)
+        return original(directory)
+
+    monkeypatch.setattr(inputs, '_sorted_entries', entries)
+    detected, units, findings = discover_units(subject.parent if from_year else subject, layout=layout)
+    assert detected == 'server'
+    assert all(not unit.path.is_relative_to(processing) for unit in units)
+    checked = []
+    for unit in units:
+        with materialize_unit(unit) as result:
+            checked.extend(display for _, display in result.dicom_paths)
+            assert not result.findings
+    assert checked == [str(image)]
+    assert not findings
+
+
+def test_recursive_subject_unit_does_not_materialize_processing_mri(tmp_path):
+    subject = tmp_path / '25-03-07.1_3T1'
+    image = put(subject / 'I0001.dcm')
+    put(subject / 'mri' / 'copy.dcm')
+    _, units, _ = discover_units(subject, layout='server')
+    assert len(units) == 1
+    with materialize_unit(units[0]) as result:
+        assert [display for _, display in result.dicom_paths] == [str(image)]
+        assert result.file_count == 1
+
+
+def test_mri_name_inside_a_real_exam_is_retained(tmp_path):
+    subject = tmp_path / '25-03-07.1_3T1'
+    series = subject / '7021_03072025' / 'mri'
+    put(series / 'I0001.dcm')
+    _, units, findings = discover_units(subject, layout='server')
+    assert [unit.path for unit in units] == [series]
+    assert not findings
+
+
+@pytest.mark.parametrize('layout', ['auto', 'flywheel'])
+def test_flywheel_mri_acquisition_is_retained(tmp_path, layout):
+    session = tmp_path / '25-03-07.1_3T1'
+    acquisition = session / 'acquisitions' / 'mri'
+    archive(acquisition / 'images.dicom.zip', [('I0001.img', DICOM)])
+    detected, units, findings = discover_units(session, layout=layout)
+    assert detected == 'flywheel'
+    assert [unit.path for unit in units] == [acquisition]
+    assert not findings
+
+
+def test_explicit_flywheel_layout_retains_mri_under_a_dated_session(tmp_path):
+    session = tmp_path / '25-03-07.1_3T1'
+    acquisition = session / 'mri'
+    archive(acquisition / 'images.dicom.zip', [('I0001.img', DICOM)])
+    _, units, findings = discover_units(session, layout='flywheel')
+    assert [unit.path for unit in units] == [acquisition]
+    assert not findings
+
+
 def test_flywheel_discovery_and_isolated_acquisition(tmp_path):
     session = tmp_path / 'session'
     image = session / 'acquisitions' / '00901_PET'

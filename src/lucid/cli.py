@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from . import __version__, validate_exam
+from .cohort import apply_duplicate_exam_assessment, assess_duplicate_exams
 
 
 EXIT_CODES = {"passed": 0, "failed": 1, "needs_review": 1, "not_assessed": 2}
@@ -15,6 +16,9 @@ EXIT_CODES = {"passed": 0, "failed": 1, "needs_review": 1, "not_assessed": 2}
 def render_text(report):
     reports = report.get("reports", [report])
     lines = [f"LUCID {__version__}: {report['status']}"]
+    cohort = report.get('cohort_assessment', {})
+    if cohort.get('unique_group_count'):
+        lines.append(f"Duplicate exam-folder groups: {cohort['unique_group_count']}")
     for item in reports:
         lines.extend(["", f"Input: {item['input']}", f"Layout: {item['layout']}",
                       f"Result: {item['status']} ({item['elapsed_seconds']} seconds)",
@@ -79,13 +83,16 @@ def main(argv=None):
         reports = [validate_exam(p, layout=args.layout, temp_dir=args.temp_dir, progress=progress,
                                  ignore_completeness=args.ignore_completeness, workers=args.workers)
                    for p in args.paths]
+        cohort = assess_duplicate_exams(reports)
+        reports = [apply_duplicate_exam_assessment(report, cohort) for report in reports]
         if len(reports) == 1:
             result = reports[0]
+            result['cohort_assessment'] = cohort
         else:
             statuses = {r["status"] for r in reports}
             status = next((s for s in ("failed", "needs_review", "not_assessed") if s in statuses), "passed")
             result = {"schema_version": "1.0", "lucid_version": __version__,
-                      "status": status, "reports": reports}
+                      "status": status, "reports": reports, "cohort_assessment": cohort}
         encoded = json.dumps(result, indent=2, allow_nan=False) + "\n"
         if args.output:
             with args.output.open("x") as target:

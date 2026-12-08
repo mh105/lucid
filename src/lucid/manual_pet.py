@@ -1,9 +1,11 @@
 """Check the lab's required late-scan manual dynamic PET reconstruction."""
 from collections import Counter, defaultdict
 from pathlib import Path
+import math
 import re
 
 from .models import finding
+from .pet_protocol import _full_timestamp, _injection_timestamp, _number
 from .policy import (automatic_pet_completeness_exemption, normalize_description,
                      pet_dynamic_family, pet_static_family)
 
@@ -29,6 +31,64 @@ def _tracer(records):
         if 'pi2620' in compact:
             kinds.add('pi2620')
     return (next(iter(kinds)) if len(kinds) == 1 else 'conflicting' if kinds else 'unknown'), sorted(names)
+
+
+def _infer_fbb_late(records):
+    """Corroborate an Other-labelled late FBB exam without changing its metadata."""
+    records = list(records)
+    tracer, names = _tracer(records)
+    if tracer != 'unknown' or {name.casefold() for name in names} != {'other'}:
+        return None
+    groups = defaultdict(list)
+    for record in records:
+        if record.get('is_image'):
+            groups[record.get('StudyInstanceUID'), record.get('SeriesInstanceUID')].append(record)
+    supporting = []
+    for identity, images in groups.items():
+        if (not all(isinstance(value, str) and value.strip() for value in identity)
+                or not all(str(r.get('Modality', '')).upper() == 'PT'
+                           and str(r.get('Manufacturer', '')).upper().startswith('GE ')
+                           and r.get('GE_reconstruction_protocol_creator') == 'GEMS_PETD_01'
+                           and pet_static_family(str(r.get('SeriesDescription', ''))) == 'static'
+                           for r in images)):
+            continue
+        inputs = []
+        for record in images:
+            items = record.get('RadiopharmaceuticalInformationSequence')
+            if (not isinstance(items, list) or not items
+                    or not all(isinstance(item, dict)
+                               and str(item.get('Radiopharmaceutical', '')).strip().casefold() == 'other'
+                               for item in items)):
+                break
+            delay = _number(record.get('GE_pet_acquisition_delay_s'))
+            scan = _full_timestamp(record.get('GE_pet_scan_datetime'))
+            start = _full_timestamp(record.get('GE_pet_acquisition_start'))
+            injection = _injection_timestamp(record)
+            if (delay is None or delay < 0 or any(t is None for t in (scan, start, injection))
+                    or len({t.utcoffset() is None for t in (scan, start, injection)}) != 1):
+                break
+            inputs.append((delay, scan, start, injection))
+        if len(inputs) != len(images) or any(value != inputs[0] for value in inputs):
+            continue
+        delay, scan, start, injection = inputs[0]
+        elapsed = (scan-injection).total_seconds()+delay
+        residual = (start-scan).total_seconds()-delay
+        if not 5400 <= elapsed <= 6000 or not math.isclose(residual, 0, rel_tol=0, abs_tol=1):
+            continue
+        supporting.append({'study_instance_uid': identity[0], 'series_instance_uid': identity[1],
+                           'path': images[0].get('unit_path'), 'image_objects': len(images),
+                           'series_descriptions': sorted({str(r['SeriesDescription']) for r in images}),
+                           'injection_datetime': injection.isoformat(), 'source_pet_start_datetime': scan.isoformat(),
+                           'recorded_static_start_datetime': start.isoformat(), 'entered_delay_s': delay,
+                           'calculated_static_start_after_injection_s': elapsed, 'clock_residual_s': residual})
+    if not supporting:
+        return None
+    return {'tracer': 'fbb', 'tracer_names': names, 'tracer_basis': 'late_static_timing_heuristic',
+            'tracer_inference': {'static_start_window_s': [5400, 6000], 'clock_tolerance_s': 1,
+                                 'late_series_descriptions': sorted({str(r.get('SeriesDescription', '')) for r in records
+                                     if re.search(r'(?<!\d)(?:65|70|90)[\s_]*-[\s_]*110(?!\d)',
+                                                  str(r.get('SeriesDescription', '')))}),
+                                 'supporting_static_series': supporting}}
 
 
 def _related(item, path):
@@ -158,6 +218,10 @@ def assess_manual_pet(root, units, series, findings):
         tracer, tracer_names = _tracer(records)
         tracer_evidence[exam] = {'tracer': tracer, 'tracer_names': tracer_names,
                                  'tracer_basis': 'radiopharmaceutical_metadata'}
+        if tracer == 'unknown':
+            inferred = _infer_fbb_late(records)
+            if inferred:
+                tracer_evidence[exam] = inferred
     new = _pi2620_static_findings(candidates, tracer_evidence)
     prohibited_exams = {item.details['exam'] for item in new}
     assessment = {'scope': scope, 'status': 'not_applicable',
@@ -199,7 +263,7 @@ def assess_manual_pet(root, units, series, findings):
         local = [candidate for candidate in candidates if candidate['exam'] == exam or exam == str(root)]
         evidence = tracer_evidence.get(exam, {'tracer': 'unknown', 'tracer_names': []})
         tracer, tracer_names = evidence['tracer'], evidence['tracer_names']
-        tracer_basis = 'radiopharmaceutical_metadata'
+        tracer_basis = evidence.get('tracer_basis', 'radiopharmaceutical_metadata')
         if tracer == 'unknown' and exam in late_intervals:
             tracer, tracer_basis = 'fbb', 'late_interval_description'
         required = (*REQUIRED_FAMILIES, 'static') if tracer == 'fbb' else REQUIRED_FAMILIES
@@ -231,6 +295,13 @@ def assess_manual_pet(root, units, series, findings):
         assessment['exams'].append({'exam': exam, 'status': status, 'families': families,
                                     'tracer': tracer, 'tracer_names': tracer_names, 'tracer_basis': tracer_basis,
                                     'missing_families': missing, 'candidate_paths': impact['candidate_paths']})
+        if evidence.get('tracer_inference'):
+            assessment['exams'][-1]['tracer_inference'] = evidence['tracer_inference']
+            assessment.setdefault('informational_notes', []).append({
+                'code': 'fbb_late_tracer_inferred',
+                'message': 'Other-labelled tracer metadata are interpreted as late FBB from the STATIC description and corroborated 90–100-minute post-injection start.',
+                'details': {'exam': exam, 'tracer_names': tracer_names, 'tracer_basis': tracer_basis,
+                            **evidence['tracer_inference']}})
         if missing:
             new.append(finding('manual_pet_reconstruction_missing', 'error', exam,
                                'Required manual dynamic PET reconstruction families are absent.',
@@ -263,7 +334,8 @@ def assess_manual_pet(root, units, series, findings):
                                'Radiopharmaceutical metadata identify both FBB and PI2620 in one exam.',
                                tracer_names=tracer_names))
             assessment['exams'][-1]['status'] = 'failed'
-        elif (tracer == 'unknown' or tracer_basis != 'radiopharmaceutical_metadata') and status == 'passed':
+        elif (tracer == 'unknown' or tracer_basis not in {
+                'radiopharmaceutical_metadata', 'late_static_timing_heuristic'}) and status == 'passed':
             new.append(finding('manual_pet_tracer_unavailable', 'not_assessed', exam,
                                'Tracer metadata are unavailable; the FBB static requirement and PI2620 static prohibition cannot be resolved.',
                                tracer_names=tracer_names, tracer_basis=tracer_basis))
