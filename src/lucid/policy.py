@@ -7,7 +7,7 @@ DEFAULT_COMPLETENESS_ALLOWLIST = (
     'NOT_DIAGNOSTIC_MRgTOFBSREM_b50_bm25',
     '3D Saved State - AutoSave',
 )
-SERVER_REPLAY_SERIES = frozenset(range(30001, 30010))
+SERVER_REPLAY_SERIES = frozenset(range(30001, 30021))
 
 
 def replay_exemption(label, layout, has_pet_rdfs=False):

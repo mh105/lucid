@@ -1,6 +1,6 @@
 # LUCID — Lucas Utility for Checking Imaging Data
 
-**Current version: 0.3.31** · Python 3.10+
+**Current version: 0.3.32** · Python 3.10+
 
 LUCID validates local PET-MR exam folders, dated subject folders containing
 multiple exams, and individual series/acquisitions. It supports the legacy
@@ -11,6 +11,12 @@ reports must be written outside the input folders.
 Its rules include lab-specific GE PET-MR completeness and reconstruction
 policies. Review the [implemented checks](#implemented-checks) before applying
 them to another acquisition protocol.
+
+## Changes in 0.3.32
+
+- Extend the expected-empty server REPLAY range through series `30020`.
+  Files in these folders and empty Flywheel acquisitions still receive
+  the usual checks.
 
 ## Changes in 0.3.31
 
@@ -841,7 +847,7 @@ and derivative checks still run for these acquisitions.
   Identical pixels at different legitimate spatial/time positions alone are
   insufficient evidence of duplicated images.
 - **Empty folders:** empty Flywheel acquisitions and ordinary empty server
-  series are errors. Server series `30001`–`30009` are allowlisted REPLAY
+  series are errors. Server series `30001`–`30020` are allowlisted REPLAY
   acquisitions: empty folders are expected and produce no finding. This local
   convention uses the series number and requires no Flywheel reference. Flywheel
   REPLAY acquisitions are identified by a valid, nonempty `petRDFS.zip`, without

@@ -15,7 +15,7 @@ def codes(report):
     return {item['code'] for item in report['findings']}
 
 
-@pytest.mark.parametrize('number', range(30001, 30010))
+@pytest.mark.parametrize('number', range(30001, 30021))
 def test_empty_server_replay_series_are_expected_without_reference(tmp_path, number):
     folder = tmp_path / '7021_03072025' / str(number)
     folder.mkdir(parents=True)
@@ -30,7 +30,8 @@ def test_empty_server_replay_series_are_expected_without_reference(tmp_path, num
     assert not list(folder.iterdir())
 
 
-@pytest.mark.parametrize('label', ['30001_REPLAY', '30007_OtherDescription', '30008_REPLAY', '30009'])
+@pytest.mark.parametrize('label', [
+    '30001_REPLAY', '30007_OtherDescription', '30008_REPLAY', '30009', '30010_REPLAY', '30020_REPLAY'])
 def test_server_replay_number_with_description_is_allowlisted(tmp_path, label):
     folder = tmp_path / label
     folder.mkdir()
@@ -40,7 +41,7 @@ def test_server_replay_number_with_description_is_allowlisted(tmp_path, label):
     assert report['units'][0]['replay']['basis'] == 'server_series_number'
 
 
-@pytest.mark.parametrize('label', ['30000', '30010', '300010', '300071', '30001abc'])
+@pytest.mark.parametrize('label', ['30000', '30021', '30021_REPLAY', '300010', '300071', '30001abc'])
 def test_neighboring_or_misleading_empty_server_series_still_fail(tmp_path, label):
     folder = tmp_path / label
     folder.mkdir()
@@ -50,7 +51,7 @@ def test_neighboring_or_misleading_empty_server_series_still_fail(tmp_path, labe
     assert not report['units'][0].get('replay')
 
 
-@pytest.mark.parametrize('label', ['30001_REPLAY', '30007', '30008', '30009'])
+@pytest.mark.parametrize('label', ['30001_REPLAY', '30007', '30008', '30009', '30010', '30020_REPLAY'])
 def test_empty_flywheel_acquisition_has_no_number_based_exception(tmp_path, label):
     (tmp_path / 'session' / 'acquisitions' / label).mkdir(parents=True)
     report = validate_exam(tmp_path / 'session', layout='flywheel')
@@ -88,7 +89,7 @@ def test_flywheel_raw_filename_alone_cannot_exempt_invalid_payload(tmp_path, pay
     assert not unit.get('replay')
 
 
-@pytest.mark.parametrize('number', [30001, 30008, 30009])
+@pytest.mark.parametrize('number', [30001, 30008, 30009, 30010, 30020])
 def test_server_replay_allowlist_does_not_skip_nonempty_corrupt_data(tmp_path, number):
     replay = tmp_path / str(number)
     replay.mkdir()
